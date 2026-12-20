@@ -1,11 +1,16 @@
 name: release
 
-# Builds brainmaker for every supported platform and writes the software
-# manifest. Each target is built on its own native runner, so nothing is
-# cross-compiled.
+# Tests brainmaker on every supported system, builds it for every supported
+# platform, and writes the software manifest. Each target is built on its own
+# native runner, so nothing is cross-compiled.
 #
-# Push a tag such as v0.2.0 to build and to create a GitHub release, or start
-# the workflow by hand to build without releasing.
+# This is the only workflow on GitHub. Development and its checks happen on
+# another forge, where tools/check runs on Linux alone, so this workflow is the
+# one place that compiles and tests the code for macOS and for Windows.
+#
+# Push a tag such as v0.2.0 to build and to create a GitHub release. Start the
+# workflow by hand to rehearse: such a run tests and builds, and it signs and
+# publishes nothing, whatever ref it starts from.
 
 on:
   push:
@@ -22,8 +27,87 @@ permissions:
 # download address from the base URL in its own provisioning file.
 
 jobs:
+  # What can stop a release without a compiler stops it here, before the long
+  # jobs start.
+  preflight:
+    name: preflight
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A tag must name the version in Cargo.toml. A mismatch would publish a
+      # manifest whose binaries carry a different version, and every
+      # self-update would then fail its version check.
+      - name: Check the tag against Cargo.toml
+        if: github.event_name == 'push'
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tag="${GITHUB_REF#refs/tags/v}"
+          if [ "$tag" != "$version" ]; then
+            echo "tag v$tag does not match version $version in Cargo.toml" >&2
+            exit 1
+          fi
+
+      # The release notes are the section of this version in CHANGELOG.md. The
+      # tool fails when the section is missing or empty.
+      - name: Check that the changelog describes the version
+        if: github.event_name == 'push'
+        run: tools/release-notes "${GITHUB_REF#refs/tags/v}"
+
+  # No build starts before these tests pass on all three systems. Each system
+  # has code that the others never compile: the LaunchAgent and ioreg on macOS,
+  # the registry and the directory links on Windows. The job holds no secret.
+  # BRAINMAKER_CONFIG_KEY stays unset on purpose: the tests seal and open their
+  # own values with the development key.
+  test:
+    name: test ${{ matrix.os }}
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15, windows-2022]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The action takes the channel as an input and does not read
+      # rust-toolchain.toml. The pattern also accepts the line ends that Git
+      # writes on Windows.
+      - name: Read the pinned Rust release
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\([0-9.]*\)".*/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "rust-toolchain.toml names no release" >&2
+            exit 1
+          fi
+          echo "RUST_CHANNEL=$channel" >> "$GITHUB_ENV"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.RUST_CHANNEL }}
+          components: clippy, rustfmt
+
+      # -D warnings makes a lint an error. --features sign covers
+      # src/bin/brainmaker-sign.rs, which a plain build skips.
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked --features sign -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --workspace --all-targets --locked --features sign
+
   build:
     name: build ${{ matrix.key }}
+    needs: [preflight, test]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -109,13 +193,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
 
-      # The same toolchain step that the test workflow uses, so that a release
-      # is built by the compiler that tested it, and not by whatever the
-      # runner image holds.
+      # The same toolchain steps as in the test job, so that a release is built
+      # by the compiler that tested it, and not by whatever the runner image
+      # holds.
+      - name: Read the pinned Rust release
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\([0-9.]*\)".*/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "rust-toolchain.toml names no release" >&2
+            exit 1
+          fi
+          echo "RUST_CHANNEL=$channel" >> "$GITHUB_ENV"
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST_CHANNEL }}
+          components: clippy, rustfmt
           targets: ${{ matrix.target }}
 
       - name: Add the Rust target
@@ -209,35 +304,33 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      # A tag must name the version in Cargo.toml. A mismatch would publish a
-      # manifest whose binaries carry a different version, and every
-      # self-update would then fail its version check.
-      - name: Check the tag against Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          tag="${GITHUB_REF#refs/tags/v}"
-          if [ "$tag" != "$VERSION" ]; then
-            echo "tag v$tag does not match version $VERSION in Cargo.toml" >&2
-            exit 1
-          fi
-
       # The manifest holds a version and one checksum per platform, and no URL,
       # so printing it here discloses nothing.
       - name: Write the manifest
         run: |
           mkdir -p dist
           cp staging/brainmaker-* dist/
-          chmod +x scripts/make-manifest.sh
-          ./scripts/make-manifest.sh dist "$VERSION"
+          tools/make-manifest dist "$VERSION"
           cat dist/manifest.json
 
-      # The same toolchain step that the test workflow uses, so that a release
-      # is built by the compiler that tested it, and not by whatever the
-      # runner image holds.
+      # The same toolchain steps as in the test job, so that a release is built
+      # by the compiler that tested it, and not by whatever the runner image
+      # holds.
+      - name: Read the pinned Rust release
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\([0-9.]*\)".*/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "rust-toolchain.toml names no release" >&2
+            exit 1
+          fi
+          echo "RUST_CHANNEL=$channel" >> "$GITHUB_ENV"
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: ${{ env.RUST_CHANNEL }}
+          components: clippy, rustfmt
 
       # Built with no secret in the environment. A dependency build script or
       # a procedural macro runs during this step, and it must find no key.
@@ -249,7 +342,7 @@ jobs:
       # started by hand builds and checksums, and signs nothing, because no
       # tag vouches for the version it would sign.
       - name: Check that the signing key is set
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         env:
           BRAINMAKER_SIGNING_KEY: ${{ secrets.BRAINMAKER_SIGNING_KEY }}
         run: |
@@ -266,7 +359,7 @@ jobs:
       # brainmaker could not use. An earlier step, which held no secret, built
       # the tool, so no build script runs here.
       - name: Sign the manifest
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         env:
           BRAINMAKER_SIGNING_KEY: ${{ secrets.BRAINMAKER_SIGNING_KEY }}
         run: ./target/release/brainmaker-sign sign - dist/manifest.json dist/manifest.signed.json
@@ -275,7 +368,7 @@ jobs:
       # compiles into the binaries. A key mismatch here would otherwise stop
       # every self-update in the field.
       - name: Check that the signed manifest verifies
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         run: |
           # Read the PUBLIC_KEYS block alone. A bare grep over the file would
           # also collect CONTENT_KEYS, and verify passes when ANY key given
@@ -291,7 +384,7 @@ jobs:
           ./target/release/brainmaker-sign verify dist/manifest.signed.json $keys
 
       # The deploy host signs a content release, so it needs this tool built for
-      # its own platform. It goes in its own directory: make-manifest.sh globs
+      # its own platform. It goes in its own directory: make-manifest globs
       # dist/brainmaker-*, and a tool named that way would enter the manifest as
       # if it were a platform binary.
       - name: Name the signing tool for release
@@ -307,14 +400,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # GitHub writes the notes from the pull requests merged since the
-      # previous tag: a "What's Changed" list, any new contributors, and a
-      # full changelog link.
+      # The notes are the section of this version in CHANGELOG.md. GitHub cannot
+      # write them, because no pull request is merged there.
       - name: Create the GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          tools/release-notes "$VERSION" > release-notes.md
           gh release create "v$VERSION" dist/* tools-dist/* \
             --title "brainmaker $VERSION" \
-            --generate-notes
+            --notes-file release-notes.md
