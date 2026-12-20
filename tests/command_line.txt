@@ -158,6 +158,32 @@ err error: cannot open <dir>/root/confidential/config.enc: the stored configurat
 exit 1
 err error: cannot open <dir>/root/confidential/config.enc: cannot decrypt the stored configuration. It was written by a different build of brainmaker, or on a different machine, or it is damaged. Run brainmaker again with the provisioning file to rewrite it.
 
+== file with an unknown key
+exit 0
+out Imported the configuration from <dir>/given.env
+out warning: line 6 of <dir>/given.env has a key that this version of brainmaker does not know. If a value wrapped onto that line, the stored value is cut short. Compare the line with the file that your administrator sent, or ask for a new one.
+out Removed <dir>/given.env after the import.
+out No note waits in <dir>/root/outbox.
+
+== next run after an unknown key
+exit 0
+out No note waits in <dir>/root/outbox.
+
+== file with an unknown key and --quiet
+exit 0
+
+== file with an unknown key and --json
+exit 0
+out {
+out   "generated_at": "2026-10-01T10:00:00+02:00",
+out   "bundle": {},
+out   "operators": {},
+out   "unregistered": []
+out }
+err Imported the configuration from <dir>/given.env
+err warning: line 6 of <dir>/given.env has a key that this version of brainmaker does not know. If a value wrapped onto that line, the stored value is cut short. Compare the line with the file that your administrator sent, or ask for a new one.
+err Removed <dir>/given.env after the import.
+
 == unreachable server
 exit 1
 out Checking the latest content version.

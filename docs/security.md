@@ -184,6 +184,13 @@ number and a value by its key, in the printed text and in the debug output. The
 same holds for a base URL and a route from the sealed store, the environment, or
 `--url`.
 
+An unknown key can also be the rest of a wrapped client secret, with the padding
+of base64 as its `=`. The import keeps it, and warns before it removes the file.
+The warning names the file and the line number, and never the key, the value, or
+their length. The unknown key enters neither the run log nor the diagnostic
+report. `--quiet` suppresses this warning, as it does every other warning of the
+import.
+
 ## Endpoint confidentiality
 
 Nothing in this repository, in the compiled binary, or in a published release

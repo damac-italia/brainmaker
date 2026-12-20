@@ -144,7 +144,8 @@ fn read_settings(
     let mut settings = Settings::default();
 
     if let Some(path) = provision::find(options.config.as_deref(), store.is_file())? {
-        settings = provision::read(&path)?;
+        let (read, unknown_lines) = provision::read(&path)?;
+        settings = read;
         if let Err(source) = check_importable(&settings) {
             return Err(ConfigError::Unusable { path, source });
         }
@@ -154,6 +155,16 @@ fn read_settings(
             "Imported the configuration from {}",
             path.display()
         ));
+        // The key can be a part of the client secret, so name the line alone.
+        for line in unknown_lines {
+            log(&format!(
+                "warning: line {line} of {} has a key that this version of brainmaker does \
+                 not know. If a value wrapped onto that line, the stored value is cut short. \
+                 Compare the line with the file that your administrator sent, or ask for a \
+                 new one.",
+                path.display()
+            ));
+        }
         let binding = secretstore::binding();
         if binding.is_weak() {
             log(&format!(
@@ -504,6 +515,7 @@ mod tests {
     use super::fixtures::{config_for, credentials_for};
     use super::*;
     use crate::cause::chain;
+    use crate::testutil::holds_no_part_of;
 
     #[test]
     fn accepts_an_eight_character_alphanumeric_hash() {
@@ -635,6 +647,113 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file with a base URL and a whole credential, whose last line is line 5.
+    const USABLE: &str = "# issued\n\
+         BRAINMAKER_API_BASE=https://api.example.test/v1\n\
+         SWETSI_JWT_ENDPOINT=https://api.example.test/swetsi/v1/\n\
+         SWETSI_CLIENT_ID=the-client-id\n\
+         SWETSI_CLIENT_SECRET=hT5xLq8dVn3b\n";
+
+    /// Imports a file that holds `text`, and then loads the sealed store.
+    ///
+    /// Returns the path of the file, what each of the two runs logged, and the
+    /// text in the store.
+    fn import_then_load(text: &str) -> (String, Vec<String>, Vec<String>, String) {
+        let dir = crate::testutil::temp_dir("import-unknown-key");
+        let file = dir.join("given.env");
+        std::fs::write(&file, text).unwrap();
+        let mut options = Options {
+            root: Some(dir.join("root")),
+            config: Some(file.clone()),
+            ..Options::default()
+        };
+        let load = |options: &Options| {
+            let lines = std::cell::RefCell::new(Vec::new());
+            let log = |line: &str| lines.borrow_mut().push(line.to_string());
+            let config = Config::load(options, &log).unwrap();
+            let store = stored_settings(&config.layout.store_path()).unwrap();
+            (lines.into_inner(), store.to_text())
+        };
+
+        let (imported, stored) = load(&options);
+        assert!(!file.exists(), "the import leaves the file");
+        options.config = None;
+        let (loaded, _) = load(&options);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        (file.display().to_string(), imported, loaded, stored)
+    }
+
+    /// The lines that warn about an unknown key.
+    fn unknown_key_warnings(log: &[String]) -> Vec<&String> {
+        log.iter()
+            .filter(|line| line.contains("does not know"))
+            .collect()
+    }
+
+    #[test]
+    fn an_import_warns_about_a_wrapped_secret_and_shows_no_part_of_it() {
+        for wrapped in ["kX7vQp2mZr9w=", "kX7vQp2mZr9w==", "kX7v.Qp2m_Zr9w=x8Jt"] {
+            let (path, imported, loaded, stored) =
+                import_then_load(&format!("{USABLE}{wrapped}\n"));
+
+            let warnings = unknown_key_warnings(&imported);
+            assert_eq!(warnings.len(), 1, "got {imported:?}");
+            assert!(
+                warnings[0].starts_with(&format!("warning: line 6 of {path} ")),
+                "got {imported:?}"
+            );
+            let position = |start: &str| imported.iter().position(|line| line.starts_with(start));
+            assert!(
+                position("warning: line 6 ").unwrap() < position("Removed ").unwrap(),
+                "got {imported:?}"
+            );
+            assert!(stored.contains(wrapped), "the store lost the unknown key");
+            assert!(loaded.is_empty(), "got {loaded:?}");
+            for shown in &imported {
+                holds_no_part_of(wrapped, shown);
+                holds_no_part_of("hT5xLq8dVn3b", shown);
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_warns_about_each_line_with_an_unknown_key() {
+        // Lines 6, 8 and 9. The last two have the same key.
+        let (path, imported, loaded, _) = import_then_load(&format!(
+            "{USABLE}kX7vQp2mZr9w=\n\nexport hB4nWc6y=\nhB4nWc6y=\n"
+        ));
+        let warnings = unknown_key_warnings(&imported);
+        assert_eq!(warnings.len(), 3, "got {imported:?}");
+        for (warning, line) in warnings.iter().zip([6, 8, 9]) {
+            assert!(
+                warning.starts_with(&format!("warning: line {line} of {path} ")),
+                "got {imported:?}"
+            );
+        }
+        for shown in &imported {
+            holds_no_part_of("kX7vQp2mZr9w=", shown);
+            holds_no_part_of("hB4nWc6y=", shown);
+        }
+        assert!(loaded.is_empty(), "got {loaded:?}");
+    }
+
+    #[test]
+    fn an_import_does_not_warn_about_a_key_that_this_version_knows() {
+        let mut text = format!("{USABLE}\n# the routes\n");
+        for key in provision::ROUTE_KEYS {
+            text.push_str(&[key, "=a/b\n# kX7vQp2mZr9w=\n"].concat());
+        }
+        // Beside their replacements, the keys of earlier versions pass.
+        text.push_str("SWETSI_API_BASE=x\nSWETSI_TOKEN=x\n");
+        let (_, imported, loaded, _) = import_then_load(&text);
+        assert!(
+            unknown_key_warnings(&imported).is_empty(),
+            "got {imported:?}"
+        );
+        assert!(loaded.is_empty(), "got {loaded:?}");
     }
 
     #[test]

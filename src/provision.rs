@@ -167,6 +167,18 @@ pub const ROUTE_KEYS: [&str; 10] = [
     KEY_ADMIN_CLIENTS_PATH,
 ];
 
+/// Reports whether this version has a meaning for `key`.
+///
+/// An old name and the legacy token count as known, because each has an error
+/// of its own.
+fn is_known(key: &str) -> bool {
+    key == KEY_API_BASE
+        || key == KEY_LEGACY_TOKEN
+        || CREDENTIAL_KEYS.contains(&key)
+        || ROUTE_KEYS.contains(&key)
+        || RENAMED_KEYS.iter().any(|(old, _)| *old == key)
+}
+
 /// Names we look for when no path is given.
 ///
 /// Both names carry `brainmaker`. A bare `.env` is deliberately absent: running
@@ -334,7 +346,17 @@ pub fn check_credential_set(
 /// optional `export ` prefix, and it strips one pair of matching single or
 /// double quotes from a value.
 pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
+    parse_lines(text).map(|(settings, _)| settings)
+}
+
+/// Parses as [`parse`] does, and also returns the number of each line whose
+/// key this version does not know.
+///
+/// The numbers alone leave this function. Such a line can be the rest of a
+/// client secret that wrapped, so its key can be a part of the secret.
+fn parse_lines(text: &str) -> Result<(Settings, Vec<usize>), ProvisionError> {
     let mut values = BTreeMap::new();
+    let mut unknown = Vec::new();
 
     for (index, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -359,6 +381,9 @@ pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
             return Err(ProvisionError::InvalidKey { line: index + 1 });
         }
 
+        if !is_known(key) {
+            unknown.push(index + 1);
+        }
         values.insert(key.to_string(), unquote(value.trim()).to_string());
     }
 
@@ -366,7 +391,7 @@ pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
         return Err(ProvisionError::Empty);
     }
 
-    Ok(Settings { values })
+    Ok((Settings { values }, unknown))
 }
 
 /// Removes one pair of matching quotes.
@@ -380,7 +405,10 @@ fn unquote(value: &str) -> &str {
 }
 
 /// Reads and parses a provisioning file.
-pub fn read(path: &Path) -> Result<Settings, ProvisionError> {
+///
+/// Returns the settings, and the number of each line whose key this version
+/// does not know, for the warning of the import.
+pub fn read(path: &Path) -> Result<(Settings, Vec<usize>), ProvisionError> {
     let size = std::fs::metadata(path).at("read", path)?.len();
     if size > MAX_BYTES {
         return Err(ProvisionError::TooLarge {
@@ -390,7 +418,7 @@ pub fn read(path: &Path) -> Result<Settings, ProvisionError> {
     }
 
     let text = std::fs::read_to_string(path).at("read", path)?;
-    let settings = parse(&text).map_err(|source| ProvisionError::Parse {
+    let (settings, unknown) = parse_lines(&text).map_err(|source| ProvisionError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
@@ -400,7 +428,7 @@ pub fn read(path: &Path) -> Result<Settings, ProvisionError> {
             path: path.to_path_buf(),
             source: Box::new(source),
         })?;
-    Ok(settings)
+    Ok((settings, unknown))
 }
 
 /// Finds a provisioning file to import.
@@ -469,7 +497,7 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
 mod tests {
     use super::*;
     use crate::cause::chain;
-    use crate::testutil::temp_dir;
+    use crate::testutil::{holds_no_part_of, temp_dir};
 
     #[test]
     fn parses_a_plain_file() {
@@ -546,14 +574,6 @@ mod tests {
             !shown.contains("the-id") && !shown.contains("the-secret"),
             "the debug output shows a value"
         );
-    }
-
-    /// Fails when `shown` holds four characters in a row of `value`.
-    fn holds_no_part_of(value: &str, shown: &str) {
-        for part in value.as_bytes().windows(4) {
-            let part = std::str::from_utf8(part).unwrap();
-            assert!(!shown.contains(part), "{part:?} is in {shown}");
-        }
     }
 
     #[test]
