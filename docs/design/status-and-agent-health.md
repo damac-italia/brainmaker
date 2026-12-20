@@ -1,7 +1,15 @@
++++
+title = "Design: a machine-readable status, the health of the agent, and a bounded log"
+kind = "reference"
+aliases = ["design", "status-json", "agent-health", "bounded-log", "status-and-agent-health"]
+verified = 2026-12-20
+related = ["../INDEX.md", "scheduled-agent.md", "../architecture.md", "../guide.md", "../man/brainmaker.md", "../security.md"]
++++
+
 # Design: a machine-readable status, the health of the agent, and a bounded log
 
-Status: proposal, with every decision answered on 2026-09-29. This document builds nothing and changes no
-behavior.
+Status: proposal, with every decision answered on 2026-09-29. Nothing described in this document is
+built, and it changes no behavior.
 
 Since version 0.1.6, a LaunchAgent installs signed builds every hour with no person present. Three gaps
 make that agent hard to watch.
@@ -20,9 +28,8 @@ hook reads. A JSON form of `status` fits the product. The open questions are abo
 fields, which names, which exit codes, and which values stay stable. This document decides them in
 writing, so that the build that follows is a plan and not a guess.
 
-The prototype in [`src/schedule.rs`](../../src/schedule.rs) is small. One function, `tail_of`, cuts a log
-text to its tail at the start of a line. Four tests check it. The function carries `cfg(test)`, so no
-command changes.
+The prototype in `schedule` is small. One function, `tail_of`, cuts a log text to its tail at the
+start of a line. Four tests check it. The function carries `cfg(test)`, so no command changes.
 
 ## How to read the answers
 
@@ -33,8 +40,7 @@ an identifier such as V-1. It also says how to verify it. The section
 
 The sources:
 
-- The code of this repository at commit `26debea`. The document names a function and a file. It gives a
-  line number only where the line number is the point.
+- The code of this repository at commit `26debea`. The document names a function and a file.
 - The manual pages `launchctl(1)` and `launchd.plist(5)` on macOS 27.0 (`man launchctl`). The
   `launchctl(1)` page is dated 1 October 2014. The copy on the Apple archive site answered HTTP status
   404, so this document gives no URL for it.
@@ -282,11 +288,11 @@ leaves out `api_base` and then prints such a reason still discloses the base URL
 same property (Agent health, point 4).
 
 The default leaves the URLs out for one reason. Rule 2 does not say that the endpoint is a secret from the
-user of the machine: [SECURITY.md](../SECURITY.md) says that every employee who receives the distribution
-can recover it. Rule 2 says that the endpoint does not spread. A JSON document spreads more easily than
-text: a script sends it to a ticket, a dashboard, or a chat with one command. SECURITY.md already asks a
-person to paste parts of `status` into a report. A default without the URLs keeps the common case safe. The
-flag serves the person who wants them.
+user of the machine: [security.md](../security.md) says that every employee who receives the
+distribution can recover it. Rule 2 says that the endpoint does not spread. A JSON document spreads
+more easily than text: a script sends it to a ticket, a dashboard, or a chat with one command.
+security.md already asks a person to paste parts of `status` into a report. A default without the URLs
+keeps the common case safe. The flag serves the person who wants them.
 
 The rule for the documents: **`--endpoints` adds only values that `status` prints today. It adds nothing
 new. Without it, the JSON holds fewer of those values than the text does.** The text output does not change.
@@ -705,20 +711,20 @@ already answers the question.
 
 ### 4. If the maintainer chooses (a)
 
-The build changes these places. The list comes from a search of `src/cli.rs`, `docs/API.md`, and
-`README.md` for `EXIT CODES`, `exit code`, `exits 0`, and `exits 1`, at the base commit. It adds a second
-search for `--check`, and one table that the first search misses.
+The build changes these places. The list comes from a search of `cli`, `man/brainmaker.md`, and
+`README.md` for `EXIT CODES`, `exit code`, `exits 0`, and `exits 1`, at the base commit. It adds a
+second search for `--check`, and one table that the first search misses.
 
 | Place | Change |
 |---|---|
-| `src/cli.rs`, line 84, the block `EXIT CODES` | Add the row for the new code |
-| `src/cli.rs`, line 37, the option `--check` | Say that the exit code differs |
-| `docs/API.md`, lines 65 to 70, the table "Exit codes" | Add the row. The first search misses this table, because its heading is `Exit codes` |
-| `docs/API.md`, line 31, the option row `--check` | Say that the exit code differs |
-| `README.md`, line 318, the option row `--check` | The same |
-| `docs/FLOW.md`, line 253 | Add the exit code to the sentence about `--check` |
-| `docs/API.md`, lines 72 to 83, and `README.md`, lines 58 and 157 to 159 | No change. They describe `sync`, the hook, and `uninstall` |
-| `docs/API.md`, lines 396 and 431 | No change. They describe `scripts/make-manifest.sh` and `brainmaker-sign` |
+| `HELP` in `cli`, the block `EXIT CODES` | Add the row for the new code |
+| `parse_option` in `cli`, the option `--check` | Say that the exit code differs |
+| `man/brainmaker.md`, the `EXIT STATUS` table | Add the row. The first search misses this table, because its heading is `EXIT STATUS` |
+| `man/brainmaker.md`, the option row `--check` | Say that the exit code differs |
+| `guide.md`, the `--check` description | The same |
+| `flow.md` | Add the exit code to the sentence about `--check` |
+| `guide.md`, `man/brainmaker.md`, and `README.md` | No change. They describe `sync`, the hook, and `uninstall` |
+| `releasing.md` and `man/brainmaker-sign.md` | No change. They describe `tools/make-manifest` and `brainmaker-sign` |
 
 `run()` returns `Result<()>` today, and `main()` maps `Ok` to `ExitCode::SUCCESS` and `Err` to
 `ExitCode::FAILURE`. The build changes `run()` to return `Result<ExitCode>`. Every command returns
@@ -895,14 +901,14 @@ that plan lands.
 
 **The documents.** Each step changes the documents that it touches, in the same commit as the code:
 
-- README.md and `docs/FLOW.md`.
-- `docs/API.md`: the option table, the `status` table, and the contract of the JSON.
-- `docs/ARCHITECTURE.md`.
-- `docs/SECURITY.md`: the rule of the JSON, and the log cut.
-- `docs/.docsgen.json`: run the docsgen skill, as the earlier builds did, so that the manifest follows the
-  sources.
+- `README.md` and `flow.md`.
+- `man/brainmaker.md`: the option table, the `status` table, and the contract of the JSON.
+- `architecture.md`.
+- `security.md`: the rule of the JSON, and the log cut.
+- Update the `verified` date of each changed document, and run `tools/check-docs` (or `arch check`)
+  until it passes.
 
-No test proves a document. The docsgen run is the check.
+No test proves a document. `tools/check-docs` (or `arch check`) is the check.
 
 ## Open questions for the maintainer
 

@@ -1,18 +1,27 @@
++++
+title = "Design: the hourly agent on Linux and Windows"
+kind = "reference"
+aliases = ["design", "scheduled-agent", "hourly-agent", "linux-agent", "windows-agent"]
+verified = 2026-12-20
+related = ["../INDEX.md", "status-and-agent-health.md", "../architecture.md", "../guide.md", "../man/brainmaker.md", "../security.md", "../adr/0011-hourly-macos-launchagent.md"]
++++
+
 # Design: the hourly agent on Linux and Windows
 
-Status: proposal, with product decisions 1, 5, 6, and 7 answered on 2026-09-29. This document builds
-nothing and changes no behavior.
+Status: proposal, with product decisions 1, 5, 6, and 7 answered on 2026-09-29. Nothing described in
+this document is built, and it changes no behavior.
 
 The release builds five platforms. Only macOS gets the hourly agent: `link` writes a LaunchAgent
 there. On Linux and on Windows, the content updates only when a Claude session starts, and the binary
-updates only when a person runs `self-update`. [README.md](../../README.md), [API.md](../API.md), and
-[ARCHITECTURE.md](../ARCHITECTURE.md) say so. [SECURITY.md](../SECURITY.md) names the cost: an update
-that does not reach the copy that the hook runs leaves every session on the old version, and a fixed
-vulnerability stays open. A fleet with mixed systems has two update speeds.
+updates only when a person runs `self-update`. [README.md](../../README.md),
+[server-api.md](../server-api.md), and [architecture.md](../architecture.md) say so.
+[security.md](../security.md) names the cost: an update that does not reach the copy that the hook
+runs leaves every session on the old version, and a fixed vulnerability stays open. A fleet with
+mixed systems has two update speeds.
 
-[`src/schedule.rs`](../../src/schedule.rs) already has the shape that a second and a third backend
-need. The open questions are about the platforms, and not about the code. This document answers them
-in writing, so that the build that follows is a plan and not a guess.
+The `schedule` module already has the shape that a second and a third backend need. The open
+questions are about the platforms, and not about the code. This document answers them in writing, so
+that the build that follows is a plan and not a guess.
 
 The prototype in `src/schedule.rs` is small. Two functions, `render_systemd` and `render_task`, write
 the text of the agent files, and six tests check that text. Only the tests call the functions.
@@ -43,8 +52,9 @@ The limits of this work:
 
 ## What stays fixed
 
-Nine decisions are already made. They are in [ARCHITECTURE.md](../ARCHITECTURE.md), section "An
-hourly LaunchAgent installs signed builds without a person". This design keeps every one of them.
+Nine decisions are already made. They are in
+[ADR-0011](../adr/0011-hourly-macos-launchagent.md). This design keeps every
+one of them.
 
 | # | Decision | Linux | Windows |
 |---|---|---|---|
@@ -559,7 +569,7 @@ Two options send the output to `<root>\agent.log`.
   program's own reading of its arguments. The rules in section 3 remove these risks for every path
   except one with `%`, which the build refuses.
 - **A new option of `brainmaker` that names a log file.** It removes the shell from the log, but not from
-  the join of the two commands. It adds an option to `cli.rs`, `main.rs`, and API.md.
+  the join of the two commands. It adds an option to `cli.rs`, `main.rs`, and `man/brainmaker.md`.
 
 **Recommendation: `cmd.exe`.** The join of the two commands already needs `cmd.exe`, so the second
 option removes only one of two reasons for the shell. Section 3 names the larger fix, a new command.
@@ -730,16 +740,16 @@ The functions that call into `schedule`, at commit `1df0862`:
 
 | Caller | Call | Change |
 |---|---|---|
-| `main.rs:139`, `agents()` | `Agents::resolve` | none |
-| `link.rs:150`, `link()` | `schedule::install(agents, &prefix, root, log)` | none. Windows ignores `prefix` and builds its own from `root` |
-| `link.rs:177`, `remove_bridge()` | `schedule::remove(agents)` | none |
-| `link.rs:777`, `describe()` | `schedule::LABEL` in "the hourly LaunchAgent" | text: name the kind and the name that the backend gives |
-| `uninstall.rs:78`, `question()` | `agents.plist()` in "the hourly LaunchAgent" | text: list `agents.files()` and name the kind |
-| `uninstall.rs:193`, `remove_root()` | `schedule::log_path(root)` | none |
+| `agents()` | `Agents::resolve` | none |
+| `link()` | `schedule::install(agents, &prefix, root, log)` | none. Windows ignores `prefix` and builds its own from `root` |
+| `remove_bridge()` | `schedule::remove(agents)` | none |
+| `describe()` | `schedule::LABEL` in "the hourly LaunchAgent" | text: name the kind and the name that the backend gives |
+| `question()` | `agents.plist()` in "the hourly LaunchAgent" | text: list `agents.files()` and name the kind |
+| `remove_root()` | `schedule::log_path(root)` | none |
 
-The help text in `src/cli.rs`, README.md, API.md, ARCHITECTURE.md, SECURITY.md, and FLOW.md say
-"LaunchAgent" and "macOS only". They change with the build. The tests in `uninstall.rs` that name the
-LaunchAgent in a string must name the backend.
+The help text in `src/cli.rs`, `README.md`, `man/brainmaker.md`, `architecture.md`,
+`security.md`, and `flow.md` say "LaunchAgent" and "macOS only". They change with the build. The
+tests in `uninstall.rs` that name the LaunchAgent in a string must name the backend.
 
 ### 2. `--agent-dir`
 
@@ -843,9 +853,11 @@ changes and the test that proves it.
    name the backend, and `cli::tests::the_help_text_names_no_endpoint` still passes.
 5. **CI.** `.github/workflows/test.yml` needs no change: `systemd_accepts_the_units` runs in the Linux
    job. Proof: the first Linux run passes, which answers L-10.
-6. **Documents.** README.md, API.md, ARCHITECTURE.md, FLOW.md, and `docs/.docsgen.json`: remove "Windows
-   and Linux get no agent", and describe the two unit files and the option `--agent-dir` for Linux.
-   SECURITY.md: see the last product decision below.
+6. **Documents.** `README.md`, `guide.md`, `man/brainmaker.md`, `architecture.md`, and
+   `flow.md`: remove "Windows and Linux get no agent", and describe the two unit files and the option
+   `--agent-dir` for Linux. Update the `verified` date of each changed document, and run
+   `tools/check-docs` (or `arch check`) until it passes. `security.md`: see the last product decision
+   below.
 7. **Check on a Linux machine** before the merge, for L-1 to L-9, with the checks in the last table.
 
 **Windows**
@@ -888,7 +900,7 @@ changes and the test that proves it.
    spike on the server each hour. `RandomizedDelaySec=` on Linux and a random delay on Windows can spread
    it, and decision 2 fixes minute 0.
 9. **Is the signing key allowed to decide what every machine runs?** This is a security decision.
-   SECURITY.md says that a signed build "reaches every linked Mac within an hour". With this design it
+   `security.md` says that a signed build "reaches every linked Mac within an hour". With this design it
    reaches every linked Linux and Windows machine within an hour, with no person in between. The five
    controls of `self-update` are then the only gate on all three systems, and the signing key decides. The
    build must change that sentence, and the maintainer must read the new one.
