@@ -7,6 +7,14 @@ description = "Keeps ~/.brainmaker/content in step with the content API"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/damac-italia/brainmaker"
 
+# Small debug data keeps target/ small, because it can be in RAM. A backtrace
+# still names the file and the line of this crate's own code.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The binary runs at the start of every Claude session, so keep it small and
 # make it start fast.
 [profile.release]
