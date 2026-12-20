@@ -54,37 +54,36 @@ use cli::{Action, Args, Command, Flag};
 use config::{Config, Layout};
 
 fn main() -> ExitCode {
-    let action = match cli::parse(std::env::args().skip(1)) {
-        Ok(action) => action,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
+    match execute(std::env::args().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("error: {text}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
 
-    let args = match action {
+/// Runs the command that the arguments after the program name ask for.
+///
+/// A failure is the text that `main` prints after `error: `.
+fn execute(raw: impl Iterator<Item = String>) -> Result<(), String> {
+    let args = match cli::parse(raw).map_err(|error| error.to_string())? {
         Action::Help => {
             print!("{}", cli::HELP);
-            return ExitCode::SUCCESS;
+            return Ok(());
         }
         Action::AdminHelp => {
             print!("{}", cli::ADMIN_HELP);
-            return ExitCode::SUCCESS;
+            return Ok(());
         }
         Action::Version => {
             println!("brainmaker {}", selfupdate::CURRENT_VERSION);
-            return ExitCode::SUCCESS;
+            return Ok(());
         }
         Action::Run(args) => *args,
     };
 
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    run(&args).map_err(|error| format!("{error:#}"))
 }
 
 fn run(args: &Args) -> Result<()> {
@@ -957,6 +956,230 @@ mod tests {
             )
             .status(201),
         ]
+    }
+
+    /// What `main` prints after `error: ` for `command` against a server
+    /// that answers with `routes`, with the URL and the folder of the test
+    /// replaced, and the last line of the run log as its words.
+    ///
+    /// `tests/command_line.rs` records every failure that needs no trusted
+    /// signature.
+    fn failure(routes: Vec<Route>, command: &[&str], before: &dyn Fn(&Path)) -> (String, String) {
+        let server = Server::start(routes);
+        let dir = temp_dir("main-output");
+        before(&dir);
+        let base = server.base();
+        let root = dir.display().to_string();
+        let raw = [command, &["--url", &base, "--dir", &root]].concat();
+
+        let text = execute(raw.into_iter().map(str::to_string)).unwrap_err();
+
+        let log = fs::read_to_string(dir.join("diagnostics.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let words: Vec<&str> = ["code", "cause", "version"]
+            .iter()
+            .filter_map(|key| last[key].as_str())
+            .collect();
+        let words = words.join(" ");
+        fs::remove_dir_all(&dir).unwrap();
+        (
+            text.replace(&base, "<server>").replace(&root, "<dir>"),
+            words,
+        )
+    }
+
+    fn installed_with_sequence_7(dir: &Path) {
+        fs::create_dir_all(dir.join("content")).unwrap();
+        fs::write(
+            dir.join("state.json"),
+            r#"{"hash":"ffffffff","updated_at_unix":1790000000,"sequence":7}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_signed_release_that_cannot_install_prints_what_it_printed_before() {
+        let signer = Signer::new();
+        signer.trust();
+        let sha256 = crate::testutil::sha256_hex(b"archive");
+        let release = |payload: serde_json::Value| {
+            vec![
+                Route::get("/content/latest", signer.envelope(&payload.to_string())),
+                Route::get("/content/a1b2c3d4.zip", b"archive"),
+            ]
+        };
+        let nothing = |_: &Path| {};
+        let sync = ["sync"];
+
+        let order = serde_json::json!({
+            "hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 7, "sequence": 6,
+        });
+        assert_eq!(
+            failure(release(order), &sync, &installed_with_sequence_7),
+            (
+                "the server offers a content release with the sequence 6, and the installed one \
+                 has the sequence 7. brainmaker installs only a newer release. If this rollback \
+                 is intended, run sync --force"
+                    .to_string(),
+                "content.failed order".to_string()
+            )
+        );
+        let no_sequence = serde_json::json!({
+            "hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 7,
+        });
+        assert_eq!(
+            failure(
+                release(no_sequence.clone()),
+                &sync,
+                &installed_with_sequence_7
+            ),
+            (
+                "the server offers a content release with no sequence, and the installed one has \
+                 the sequence 7. Sign the release with a current brainmaker-sign. If this \
+                 rollback is intended, run sync --force"
+                    .to_string(),
+                "content.failed order".to_string()
+            )
+        );
+
+        // The archive is not the one that the release describes, or no zip.
+        let cases = [
+            (
+                no_sequence,
+                "<dir>/.download.zip is not a valid zip archive: invalid Zip archive: Could not \
+                 find EOCD",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 8}),
+                "the archive is 7 bytes, and the signed content release says 8",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4", "sha256": "0".repeat(64), "size_bytes": 7}),
+                "the download does not match the signed content release: expected \
+                 0000000000000000000000000000000000000000000000000000000000000000, got <sha256>",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4", "sha256": "xyz", "size_bytes": 7}),
+                "the content release carries the invalid SHA-256 \"xyz\"; expected 64 hexadecimal \
+                 characters",
+            ),
+            (
+                serde_json::json!({"hash": "../../x", "sha256": sha256, "size_bytes": 7}),
+                "the server returned the invalid content hash \"../../x\"; expected 8 ASCII \
+                 alphanumeric characters",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 0}),
+                "the content release claims a size of 0 bytes",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 536_870_913}),
+                "the content release claims 536870913 bytes, past the limit of 536870912",
+            ),
+            (
+                serde_json::json!({"hash": "a1b2c3d4"}),
+                "the signed content release from <server>/content/latest is not usable: missing \
+                 field `sha256` at line 1 column 19",
+            ),
+        ];
+        for (payload, expected) in cases {
+            let (text, words) = failure(release(payload), &sync, &nothing);
+            let text = text.replace(&sha256, "<sha256>").replace('\\', "/");
+            assert_eq!(text, expected);
+            assert_eq!(words, "content.failed other");
+        }
+
+        // The archive is not on the server, and then it is empty.
+        let payload = serde_json::json!({"hash": "a1b2c3d4", "sha256": sha256, "size_bytes": 7});
+        let mut routes = release(payload);
+        routes[1] = Route::get("/content/a1b2c3d4.zip", "").status(503);
+        assert_eq!(
+            failure(routes, &sync, &nothing),
+            (
+                "cannot download <server>/content/a1b2c3d4.zip: the server returned HTTP 503"
+                    .to_string(),
+                "content.failed http".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_busy_lock_prints_what_it_printed_before() {
+        let signer = Signer::new();
+        signer.trust();
+        let held = std::cell::RefCell::new(None);
+        let (text, words) = failure(release(&signer), &["sync"], &|dir| {
+            let lock = lock::acquire(&dir.join(".lock"), Duration::ZERO).unwrap();
+            *held.borrow_mut() = lock;
+        });
+        assert_eq!(
+            text,
+            "another brainmaker run is installing content in <dir>; run the command again when it \
+             ends"
+        );
+        assert_eq!(words, "content.failed other");
+    }
+
+    #[test]
+    fn an_update_that_cannot_install_prints_what_it_printed_before() {
+        let signer = Signer::new();
+        signer.trust();
+        let update = |version: &str, platforms: serde_json::Value, command: &[&str]| {
+            let payload = serde_json::json!({"version": version, "platforms": platforms});
+            let envelope = signer.envelope(&payload.to_string());
+            let (text, words) = failure(
+                vec![Route::get("/software/brainmaker", envelope)],
+                command,
+                &|_| {},
+            );
+            let text = text.replace(&selfupdate::platform_key(), "<platform>");
+            (text, words)
+        };
+        let here =
+            |sha256: &str| serde_json::json!({ selfupdate::platform_key(): {"sha256": sha256} });
+        let other = serde_json::json!({"plan9-mips": {"sha256": "x"}});
+        let current = selfupdate::CURRENT_VERSION;
+
+        assert_eq!(
+            update("9.9.9", other.clone(), &["self-update"]),
+            (
+                "version 9.9.9 is published, but the manifest has no build for <platform>; it \
+                 offers plan9-mips"
+                    .to_string(),
+                "update.no_build 9.9.9".to_string()
+            )
+        );
+        assert_eq!(
+            update(current, other, &["self-update", "--force"]).0,
+            format!(
+                "--force cannot reinstall {current}, because the manifest has no build for \
+                 <platform>"
+            )
+        );
+        assert_eq!(
+            update("not a version", here("x"), &["self-update"]),
+            (
+                "<server>/software/brainmaker returned the invalid version string \"not a \
+                 version\""
+                    .to_string(),
+                "update.failed other".to_string()
+            )
+        );
+        assert_eq!(
+            update("9.9.9", here("x"), &["self-update"]).0,
+            "the manifest carries the invalid SHA-256 \"x\"; expected 64 hexadecimal characters"
+        );
+        let (text, words) = update("9.9.9", here(&"0".repeat(64)), &["self-update"]);
+        assert_eq!(
+            text,
+            "cannot download <server>/software/brainmaker-9.9.9-<platform>: the server returned \
+             HTTP 404 Not Found: no such route"
+                .replace(
+                    "<platform>:",
+                    &format!("<platform>{}:", std::env::consts::EXE_SUFFIX)
+                )
+        );
+        assert_eq!(words, "update.failed http");
     }
 
     #[test]
