@@ -1,0 +1,4 @@
+# Managed by arch: POSIX sh rules for tools/* and shell helpers.
+shell=sh
+external-sources=true
+enable=avoid-nullary-conditions,deprecate-which,quote-safe-variables

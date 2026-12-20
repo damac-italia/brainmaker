@@ -8,7 +8,21 @@
 //! Both base URLs, `BRAINMAKER_API_BASE` and `SWETSI_JWT_ENDPOINT`, take the
 //! same rule.
 
-use anyhow::{Result, bail};
+use thiserror::Error;
+
+/// A base URL that must not carry a credential. No variant holds the value,
+/// because it can come from the provisioning file.
+#[derive(Debug, Error)]
+pub enum BaseUrlError {
+    #[error("{key} must be a URL that starts with a scheme and names a host")]
+    NotAUrl { key: &'static str },
+    #[error(
+        "{key} must use TLS. brainmaker sends a credential on \
+         every request, and a plain connection would send it in clear text. A plain \
+         connection is accepted only for localhost."
+    )]
+    NoTls { key: &'static str },
+}
 
 /// The scheme, the host, and the port of a URL, in lower case.
 ///
@@ -101,21 +115,17 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(&str, u16)> {
 
 /// Fails when a base URL must not carry a credential.
 ///
-/// brainmaker sends the client secret to the OAuth2 endpoint, and
+/// brainmaker sends the client secret to the `OAuth2` endpoint, and
 /// `Authorization: Bearer <token>` on every API request, so it requires
 /// `https://`. It accepts `http://` only when the host is this machine, because
 /// the credential then never reaches the network.
-pub fn check_base_url(key: &str, value: &str) -> Result<()> {
+pub fn check_base_url(key: &'static str, value: &str) -> Result<(), BaseUrlError> {
     let Some(origin) = parse(value) else {
-        bail!("{key} must be a URL that starts with a scheme and names a host, got {value:?}");
+        return Err(BaseUrlError::NotAUrl { key });
     };
 
     if origin.scheme == "http" && !origin.is_loopback() {
-        bail!(
-            "{key} must use TLS, got {value:?}. brainmaker sends a credential on \
-             every request, and a plain connection would send it in clear text. A plain \
-             connection is accepted only for localhost."
-        );
+        return Err(BaseUrlError::NoTls { key });
     }
 
     Ok(())

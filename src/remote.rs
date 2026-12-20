@@ -12,18 +12,25 @@ use std::io::{self, BufWriter};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use ureq::config::RedirectAuthHeaders;
 
 use crate::auth;
-use crate::cause::{self, Cause};
 use crate::config::{Config, MAX_ARCHIVE_BYTES, validate_hash};
+use crate::files::FileContext;
 use crate::removal;
+
+mod error;
+
+pub use error::{RemoteError, RequestError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TEXT_TIMEOUT: Duration = Duration::from_secs(20);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(5);
 const USER_AGENT: &str = concat!("brainmaker/", env!("CARGO_PKG_VERSION"));
+
+/// How many redirects one request follows before it fails.
+const MAX_REDIRECTS: u32 = 10;
 
 /// Largest error body this client reads before it gives up on a message.
 const MAX_ERROR_BODY: u64 = 4 * 1024;
@@ -39,9 +46,24 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// hook with the sync, and nothing waits for its answer.
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Puts the action and the URL around the reason of a failed request.
+trait RequestContext<T> {
+    fn request(self, action: &'static str, url: &str) -> Result<T, RemoteError>;
+}
+
+impl<T> RequestContext<T> for Result<T, RequestError> {
+    fn request(self, action: &'static str, url: &str) -> Result<T, RemoteError> {
+        self.map_err(|reason| RemoteError::Request {
+            action,
+            url: url.to_string(),
+            reason,
+        })
+    }
+}
+
 /// Body that both APIs return on a failure.
 ///
-/// Synapsis answers `{"error": "..."}`. An OAuth2 endpoint answers
+/// Synapsis answers `{"error": "..."}`. An `OAuth2` endpoint answers
 /// `{"error": "invalid_client"}`, and it may add an `error_description`.
 #[derive(Debug, Deserialize)]
 struct ErrorBody {
@@ -110,7 +132,7 @@ pub struct ContentRelease {
 /// function returns [`Latest::Removal`] only for an order that
 /// [`removal::read`] accepts. An order that it refuses is an error, and so is
 /// a 410 with no order in it.
-pub fn latest_release(config: &Config, reported: &[(&str, String)]) -> Result<Latest> {
+pub fn latest_release(config: &Config, reported: &[(&str, String)]) -> Result<Latest, RemoteError> {
     let url = config.latest_url();
     let mut response = get(config, &url, reported, auth::SCOPE_SYNC)?;
 
@@ -124,51 +146,43 @@ pub fn latest_release(config: &Config, reported: &[(&str, String)]) -> Result<La
             .read_to_string()
             .unwrap_or_default();
         let read = match removal::envelope_in(&body) {
-            Some(envelope) => removal::read(config, &envelope).map(Latest::Removal),
-            None => Err(status_error(
-                removal::GONE,
-                auth::SCOPE_SYNC,
-                message_from_body(&body),
-            )),
+            Some(envelope) => removal::read(config, &envelope)
+                .map(Latest::Removal)
+                .map_err(RequestError::from),
+            None => Err(RequestError::Status {
+                status: removal::GONE,
+                scope: auth::SCOPE_SYNC.to_string(),
+                message: message_from_body(&body),
+            }),
         };
-        return read.with_context(|| format!("cannot read {url}"));
+        return read.request("read", &url);
     }
 
-    check_status(&mut response, auth::SCOPE_SYNC).with_context(|| format!("cannot read {url}"))?;
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(crate::config::MAX_MANIFEST_BYTES)
-        .read_to_string()
-        .with_context(|| format!("cannot read the response body from {url}"))?;
+    check_status(&mut response, auth::SCOPE_SYNC).request("read", &url)?;
+    let body = body_text(&mut response, &url, crate::config::MAX_MANIFEST_BYTES)?;
 
-    let latest: LatestBody = serde_json::from_str(&body)
-        .with_context(|| format!("{url} did not return a JSON object"))?;
+    let latest: LatestBody = parsed(&body, &url, "a JSON object")?;
 
     let (Some(payload), Some(signature)) = (latest.payload, latest.signature) else {
-        bail!(
-            "{url} returned no signed content release. This brainmaker installs only signed \
-             content, and the server published an unsigned release. Publish it again with a \
-             signature, or ask whoever runs the server to."
-        );
+        return Err(RemoteError::Unsigned { url });
     };
 
-    crate::signature::verify_content(payload.as_bytes(), &signature)
-        .with_context(|| format!("cannot trust the content release from {url}"))?;
+    if let Err(source) = crate::signature::verify_content(payload.as_bytes(), &signature) {
+        return Err(RemoteError::Untrusted { url, source });
+    }
 
-    let release: ContentRelease = serde_json::from_str(&payload)
-        .with_context(|| format!("the signed content release from {url} is not usable"))?;
+    let release: ContentRelease =
+        serde_json::from_str(&payload).map_err(|source| RemoteError::Release { url, source })?;
 
     validate_hash(&release.hash)?;
     crate::digest::checked_sha256(&release.sha256, "the content release")?;
     if release.size_bytes == 0 {
-        bail!("the content release claims a size of 0 bytes");
+        return Err(RemoteError::EmptyRelease);
     }
     if release.size_bytes > MAX_ARCHIVE_BYTES {
-        bail!(
-            "the content release claims {} bytes, past the limit of {MAX_ARCHIVE_BYTES}",
-            release.size_bytes
-        );
+        return Err(RemoteError::ReleaseTooLarge {
+            size: release.size_bytes,
+        });
     }
 
     Ok(Latest::Release(release))
@@ -178,7 +192,7 @@ pub fn latest_release(config: &Config, reported: &[(&str, String)]) -> Result<La
 ///
 /// The download streams to disk, and it stops at [`MAX_ARCHIVE_BYTES`].
 /// Returns the number of bytes written.
-pub fn download_archive(config: &Config, hash: &str, dest: &Path) -> Result<u64> {
+pub fn download_archive(config: &Config, hash: &str, dest: &Path) -> Result<u64, RemoteError> {
     validate_hash(hash)?;
     let url = config.archive_url(hash);
     download(config, &url, dest, MAX_ARCHIVE_BYTES)
@@ -187,36 +201,53 @@ pub fn download_archive(config: &Config, hash: &str, dest: &Path) -> Result<u64>
 /// Reads a URL as text, with a `sync` token.
 ///
 /// The response stops at `limit` bytes.
-pub fn fetch_text(config: &Config, url: &str, limit: u64) -> Result<String> {
+pub fn fetch_text(config: &Config, url: &str, limit: u64) -> Result<String, RemoteError> {
     get_text(config, url, limit, &[], auth::SCOPE_SYNC)
 }
 
 /// Reads a URL as text, with an `outbox:read` token. The admin commands read
 /// through this.
-pub fn fetch_admin(config: &Config, url: &str, limit: u64) -> Result<String> {
+pub fn fetch_admin(config: &Config, url: &str, limit: u64) -> Result<String, RemoteError> {
     get_text(config, url, limit, &[], auth::SCOPE_OUTBOX_READ)
 }
 
 /// Posts a JSON body with an `outbox:read` token, and returns the answer as
 /// text. A status outside 2xx is an error.
-pub fn post_admin(config: &Config, url: &str, body: &str, limit: u64) -> Result<String> {
+pub fn post_admin(
+    config: &Config,
+    url: &str,
+    body: &str,
+    limit: u64,
+) -> Result<String, RemoteError> {
     send_admin(config, false, url, body, limit)
 }
 
 /// Puts a JSON body with an `outbox:read` token, and returns the answer as
 /// text. A status outside 2xx is an error. `admin retire` stores a removal
 /// order through this.
-pub fn put_admin(config: &Config, url: &str, body: &str, limit: u64) -> Result<String> {
+pub fn put_admin(
+    config: &Config,
+    url: &str,
+    body: &str,
+    limit: u64,
+) -> Result<String, RemoteError> {
     send_admin(config, true, url, body, limit)
 }
 
 /// Sends a JSON body with an `outbox:read` token, as a `PUT` when `put` is
 /// true and as a `POST` otherwise.
-fn send_admin(config: &Config, put: bool, url: &str, body: &str, limit: u64) -> Result<String> {
+fn send_admin(
+    config: &Config,
+    put: bool,
+    url: &str,
+    body: &str,
+    limit: u64,
+) -> Result<String, RemoteError> {
     let agent = build_agent(TEXT_TIMEOUT);
-    let (request, verb) = match put {
-        true => (agent.put(url), "put to"),
-        false => (agent.post(url), "post to"),
+    let (request, action) = if put {
+        (agent.put(url), "put to")
+    } else {
+        (agent.post(url), "post to")
     };
     let mut request = request
         .header("Content-Type", "application/json")
@@ -224,18 +255,9 @@ fn send_admin(config: &Config, put: bool, url: &str, body: &str, limit: u64) -> 
     if let Some(token) = auth::bearer(config, auth::SCOPE_OUTBOX_READ)? {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
-    let mut response = request
-        .send(body)
-        .map_err(describe)
-        .with_context(|| format!("cannot {verb} {url}"))?;
-    check_status(&mut response, auth::SCOPE_OUTBOX_READ)
-        .with_context(|| format!("cannot {verb} {url}"))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_string()
-        .with_context(|| format!("cannot read the response body from {url}"))
+    let mut response = request.send(body).map_err(describe).request(action, url)?;
+    check_status(&mut response, auth::SCOPE_OUTBOX_READ).request(action, url)?;
+    body_text(&mut response, url, limit)
 }
 
 /// Sends a `GET` with a token for `scope` and the extra `headers`, and returns
@@ -246,7 +268,7 @@ fn get(
     url: &str,
     headers: &[(&str, String)],
     scope: &str,
-) -> Result<ureq::http::Response<ureq::Body>> {
+) -> Result<ureq::http::Response<ureq::Body>, RemoteError> {
     let agent = build_agent(TEXT_TIMEOUT);
     let mut request = agent.get(url);
     if let Some(token) = auth::bearer(config, scope)? {
@@ -256,10 +278,7 @@ fn get(
         request = request.header(*name, value);
     }
 
-    request
-        .call()
-        .map_err(describe)
-        .with_context(|| format!("cannot read {url}"))
+    request.call().map_err(describe).request("read", url)
 }
 
 /// Reads a URL as text with a token for `scope`, and the extra `headers`.
@@ -269,17 +288,42 @@ fn get_text(
     limit: u64,
     headers: &[(&str, String)],
     scope: &str,
-) -> Result<String> {
+) -> Result<String, RemoteError> {
     let mut response = get(config, url, headers, scope)?;
 
-    check_status(&mut response, scope).with_context(|| format!("cannot read {url}"))?;
+    check_status(&mut response, scope).request("read", url)?;
 
+    body_text(&mut response, url, limit)
+}
+
+/// Reads the body of `response` as text. It fails past `limit` bytes.
+fn body_text(
+    response: &mut ureq::http::Response<ureq::Body>,
+    url: &str,
+    limit: u64,
+) -> Result<String, RemoteError> {
     response
         .body_mut()
         .with_config()
         .limit(limit)
         .read_to_string()
-        .with_context(|| format!("cannot read the response body from {url}"))
+        .map_err(|source| RemoteError::Body {
+            url: url.to_string(),
+            source,
+        })
+}
+
+/// Parses a body that `url` returned. `expected` names its shape in the error.
+pub fn parsed<T: serde::de::DeserializeOwned>(
+    body: &str,
+    url: &str,
+    expected: &'static str,
+) -> Result<T, RemoteError> {
+    serde_json::from_str(body).map_err(|source| RemoteError::Shape {
+        url: url.to_string(),
+        expected,
+        source,
+    })
 }
 
 /// Streams a URL to `dest`.
@@ -287,36 +331,30 @@ fn get_text(
 /// The download stops at `limit` bytes, and it fails when the body is larger.
 /// On every failure after the file was created, the file is removed.
 /// Returns the number of bytes written.
-pub fn download(config: &Config, url: &str, dest: &Path, limit: u64) -> Result<u64> {
+pub fn download(config: &Config, url: &str, dest: &Path, limit: u64) -> Result<u64, RemoteError> {
     let agent = build_agent(DOWNLOAD_TIMEOUT);
     let mut request = agent.get(url);
     if let Some(token) = auth::bearer(config, auth::SCOPE_SYNC)? {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
 
-    let mut response = request
-        .call()
-        .map_err(describe)
-        .with_context(|| format!("cannot download {url}"))?;
+    let mut response = request.call().map_err(describe).request("download", url)?;
 
     // Before the file is created, so that an error body never lands in `dest`.
-    check_status(&mut response, auth::SCOPE_SYNC)
-        .with_context(|| format!("cannot download {url}"))?;
+    check_status(&mut response, auth::SCOPE_SYNC).request("download", url)?;
 
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).at("create the directory", parent)?;
     }
 
-    let file = File::create(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    let file = File::create(dest).at("create", dest)?;
     let mut writer = BufWriter::new(file);
 
-    // The library stops the read one byte past `limit`, and it reports that as
-    // an error. It fails the first read after its own limit is used up, even
-    // when the body ends there, so the limit given to it is `limit + 1`. A body
-    // of exactly `limit` bytes then succeeds, and a longer body fails. The code
-    // below turns that failure into a message about size.
-    let mut reader = response.body_mut().with_config().limit(limit + 1).reader();
+    // The library accepts a body of exactly `limit` bytes, and it reports a
+    // longer one as an error. It counts the bytes after it expands a
+    // compressed body. The code below turns that error into a message about
+    // size.
+    let mut reader = response.body_mut().with_config().limit(limit).reader();
 
     let written = match io::copy(&mut reader, &mut writer) {
         Ok(written) => written,
@@ -325,27 +363,29 @@ pub fn download(config: &Config, url: &str, dest: &Path, limit: u64) -> Result<u
             drop(writer);
             let _ = std::fs::remove_file(dest);
             if passed_the_limit(&error) {
-                bail!("the body of {url} is larger than the limit of {limit} bytes");
+                return Err(RemoteError::TooLarge {
+                    url: url.to_string(),
+                    limit,
+                });
             }
-            return Err(error)
-                .with_context(|| format!("cannot write the download to {}", dest.display()));
+            return Err(error).at("write the download to", dest)?;
         }
     };
 
     writer
         .into_inner()
-        .with_context(|| format!("cannot flush {}", dest.display()))
-        .and_then(|file| {
-            file.sync_all()
-                .with_context(|| format!("cannot sync {}", dest.display()))
-        })
+        .map_err(io::IntoInnerError::into_error)
+        .at("flush", dest)
+        .and_then(|file| file.sync_all().at("sync", dest))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(dest);
         })?;
 
     if written == 0 {
         let _ = std::fs::remove_file(dest);
-        bail!("the body of {url} is empty");
+        return Err(RemoteError::Empty {
+            url: url.to_string(),
+        });
     }
 
     Ok(written)
@@ -363,7 +403,12 @@ pub struct Answer {
 /// `token` is an `outbox:write` token, or `None` when no credential is
 /// configured. The caller checks `name` first: it becomes a path segment. A
 /// failure to reach the server is an error; every status is an answer.
-pub fn post_note(config: &Config, name: &str, note: &[u8], token: Option<&str>) -> Result<Answer> {
+pub fn post_note(
+    config: &Config,
+    name: &str,
+    note: &[u8],
+    token: Option<&str>,
+) -> Result<Answer, RemoteError> {
     let url = config.outbox_url(name);
     let agent = build_agent(TEXT_TIMEOUT);
     let mut request = agent
@@ -376,7 +421,7 @@ pub fn post_note(config: &Config, name: &str, note: &[u8], token: Option<&str>) 
     let mut response = request
         .send(note)
         .map_err(describe)
-        .with_context(|| format!("cannot send the note to {url}"))?;
+        .request("send the note to", &url)?;
     let status = response.status().as_u16();
     // A body that cannot be read leaves the status, which decides what
     // happens to the note.
@@ -399,12 +444,11 @@ struct Whoami {
 /// Asks the server which operator this client belongs to, with a `sync`
 /// token. `None` means that the server names none: nobody registered the
 /// client, or it is retired.
-pub fn whoami(config: &Config) -> Result<Option<String>> {
+pub fn whoami(config: &Config) -> Result<Option<String>, RemoteError> {
     let url = config.whoami_url();
     let body = fetch_text(config, &url, MAX_ANSWER_BYTES)?;
-    let parsed: Whoami = serde_json::from_str(&body)
-        .with_context(|| format!("{url} did not return the expected JSON object"))?;
-    Ok(parsed.operator)
+    let whoami: Whoami = parsed(&body, &url, "the expected JSON object")?;
+    Ok(whoami.operator)
 }
 
 /// Sends the diagnostic report, and returns the server's answer, whatever its
@@ -414,9 +458,15 @@ pub fn whoami(config: &Config) -> Result<Option<String>> {
 /// failure to reach the server is an error; every status is an answer. The
 /// caller reads the status alone: nothing in the answer changes what this
 /// client does.
-pub fn post_diagnostics(config: &Config, report: &str, token: Option<&str>) -> Result<Answer> {
-    post_report(&config.diagnostics_url(), report, token)
-        .context("cannot send the diagnostic report")
+pub fn post_diagnostics(
+    config: &Config,
+    report: &str,
+    token: Option<&str>,
+) -> Result<Answer, RemoteError> {
+    post_report(&config.diagnostics_url(), report, token).map_err(|source| RemoteError::Report {
+        report: "the diagnostic report",
+        source: Box::new(source),
+    })
 }
 
 /// Sends the removal report, and returns the server's answer, whatever its
@@ -424,13 +474,19 @@ pub fn post_diagnostics(config: &Config, report: &str, token: Option<&str>) -> R
 ///
 /// `token` is the `sync` token of the run. The caller reads nothing of the
 /// answer: brainmaker is removed by then, whatever the server says.
-pub fn post_removal_report(config: &Config, report: &str, token: Option<&str>) -> Result<Answer> {
-    post_report(&config.removal_report_url(), report, token)
-        .context("cannot send the removal report")
+pub fn post_removal_report(
+    config: &Config,
+    report: &str,
+    token: Option<&str>,
+) -> Result<Answer, RemoteError> {
+    post_report(&config.removal_report_url(), report, token).map_err(|source| RemoteError::Report {
+        report: "the removal report",
+        source: Box::new(source),
+    })
 }
 
 /// Posts one report as JSON to `url`, inside [`REPORT_TIMEOUT`].
-fn post_report(url: &str, report: &str, token: Option<&str>) -> Result<Answer> {
+fn post_report(url: &str, report: &str, token: Option<&str>) -> Result<Answer, RemoteError> {
     let agent = build_agent(REPORT_TIMEOUT);
     let mut request = agent
         .post(url)
@@ -442,7 +498,7 @@ fn post_report(url: &str, report: &str, token: Option<&str>) -> Result<Answer> {
     let mut response = request
         .send(report)
         .map_err(describe)
-        .with_context(|| format!("cannot post to {url}"))?;
+        .request("post to", url)?;
     let status = response.status().as_u16();
     let body = response
         .body_mut()
@@ -487,6 +543,11 @@ pub fn build_agent(total_timeout: Duration) -> ureq::Agent {
         // the only place the server says why. See `check_status`, and see
         // `auth::request_token`, which reads the same agent's failures.
         .http_status_as_error(false)
+        // Every request carries a credential, so a redirect never does. This
+        // and the number of redirects are the library's defaults. They are
+        // stated here so that a new version cannot change them.
+        .redirect_auth_headers(RedirectAuthHeaders::Never)
+        .max_redirects(MAX_REDIRECTS)
         .build();
     ureq::Agent::new_with_config(config)
 }
@@ -498,37 +559,20 @@ pub fn build_agent(total_timeout: Duration) -> ureq::Agent {
 /// `no content release is published` rather than the bare status, which tells
 /// an operator that the server is reachable and simply empty. `scope` is the
 /// scope of the token that the request carried.
-fn check_status(response: &mut ureq::http::Response<ureq::Body>, scope: &str) -> Result<()> {
+fn check_status(
+    response: &mut ureq::http::Response<ureq::Body>,
+    scope: &str,
+) -> Result<(), RequestError> {
     let status = response.status();
     if status.is_success() {
         return Ok(());
     }
 
-    Err(status_error(
-        status.as_u16(),
-        scope,
-        server_message(response),
-    ))
-}
-
-/// The error for an answer with the status `code`, which is not a success.
-/// `message` is the server's own explanation, when it sent one.
-fn status_error(code: u16, scope: &str, message: Option<String>) -> anyhow::Error {
-    let headline = match code {
-        401 | 403 => format!(
-            "the server rejected the request with HTTP {code}; check that {} is configured, and \
-             that the client may read this route with the scope {scope}",
-            crate::config::CLIENT_ID_ENV,
-        ),
-        404 => "the server returned HTTP 404 Not Found".to_string(),
-        _ => format!("the server returned HTTP {code}"),
-    };
-
-    let text = match message {
-        Some(message) => format!("{headline}: {message}"),
-        None => headline,
-    };
-    cause::failed(Cause::Http, Some(code), text)
+    Err(RequestError::Status {
+        status: status.as_u16(),
+        scope: scope.to_string(),
+        message: server_message(response),
+    })
 }
 
 /// Reads the message a failed response carries, if it carries one.
@@ -575,23 +619,18 @@ pub fn message_from_body(body: &str) -> Option<String> {
 ///
 /// A status no longer reaches here: the agent takes one as a value, and
 /// [`check_status`] reports it. What is left is a transport failure.
-fn describe(error: ureq::Error) -> anyhow::Error {
+fn describe(error: ureq::Error) -> RequestError {
     match error {
-        ureq::Error::StatusCode(code) => anyhow::anyhow!("the server returned HTTP {code}"),
-        ureq::Error::Timeout(_) => unanswered("the request timed out"),
-        ureq::Error::HostNotFound => unanswered("cannot resolve the host name"),
-        other => anyhow::anyhow!(other),
+        ureq::Error::Timeout(_) => RequestError::TimedOut,
+        ureq::Error::HostNotFound => RequestError::HostNotFound,
+        other => RequestError::Transport(other),
     }
-}
-
-/// An error for a request that got no answer. It prints `text`.
-pub fn unanswered(text: &str) -> anyhow::Error {
-    cause::failed(Cause::Unreachable, None, text.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::{self, Cause, chain};
     use crate::testutil::{Route, Server, Signer, temp_dir};
 
     /// A release the client would accept, as JSON.
@@ -601,10 +640,10 @@ mod tests {
 
     #[test]
     fn reads_a_well_formed_content_release() {
-        let text = release("25c60772", &"a".repeat(64), 1152003);
+        let text = release("25c60772", &"a".repeat(64), 1_152_003);
         let parsed: ContentRelease = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.hash, "25c60772");
-        assert_eq!(parsed.size_bytes, 1152003);
+        assert_eq!(parsed.size_bytes, 1_152_003);
     }
 
     #[test]
@@ -697,7 +736,7 @@ mod tests {
     fn reads_a_signed_release() {
         let signer = Signer::new();
         signer.trust();
-        let payload = release("25c60772", &"a".repeat(64), 1152003);
+        let payload = release("25c60772", &"a".repeat(64), 1_152_003);
         let server = serving_latest(signer.envelope(&payload));
         let dir = temp_dir("remote-signed");
 
@@ -708,7 +747,7 @@ mod tests {
         };
         assert_eq!(read.hash, "25c60772");
         assert_eq!(read.sha256, "a".repeat(64));
-        assert_eq!(read.size_bytes, 1152003);
+        assert_eq!(read.size_bytes, 1_152_003);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -768,7 +807,7 @@ mod tests {
 
         let error = latest_release(&config, &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("does not obey it"), "got {text}");
         let failure = cause::of(&error);
         assert_eq!(failure.cause, Cause::Signature);
@@ -785,7 +824,7 @@ mod tests {
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("the server returned HTTP 410: this client is retired"),
             "got {text}"
@@ -801,13 +840,13 @@ mod tests {
         // The client trusts one key, and a second one signs.
         Signer::new().trust();
         let stranger = Signer::new();
-        let payload = release("25c60772", &"a".repeat(64), 1152003);
+        let payload = release("25c60772", &"a".repeat(64), 1_152_003);
         let server = serving_latest(stranger.envelope(&payload));
         let dir = temp_dir("remote-stranger");
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("cannot trust the content release"),
             "got {text}"
@@ -824,20 +863,23 @@ mod tests {
     fn refuses_a_release_whose_payload_was_altered() {
         let signer = Signer::new();
         signer.trust();
-        let signed: serde_json::Value =
-            serde_json::from_str(&signer.envelope(&release("25c60772", &"a".repeat(64), 1152003)))
-                .unwrap();
+        let envelope: serde_json::Value = serde_json::from_str(&signer.envelope(&release(
+            "25c60772",
+            &"a".repeat(64),
+            1_152_003,
+        )))
+        .unwrap();
         // A different release that carries the signature of the first one.
         let forged = serde_json::json!({
-            "payload": release("25c60772", &"b".repeat(64), 1152003),
-            "signature": signed["signature"],
+            "payload": release("25c60772", &"b".repeat(64), 1_152_003),
+            "signature": envelope["signature"],
         });
         let server = serving_latest(forged.to_string());
         let dir = temp_dir("remote-altered");
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("cannot trust the content release"),
             "got {text}"
@@ -853,7 +895,7 @@ mod tests {
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("returned no signed content release"),
             "got {text}"
@@ -872,7 +914,7 @@ mod tests {
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("past the limit"), "got {text}");
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -891,7 +933,7 @@ mod tests {
 
         let error = latest_release(&Config::for_test(&dir, &server.base()), &[]).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("HTTP 404"), "got {text}");
         assert!(
             text.contains("no content release is published"),
@@ -947,7 +989,7 @@ mod tests {
 
         let error = download(&config, &format!("{}/f", server.base()), &dest, 999).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("is larger than the limit of 999 bytes"),
             "got {text}"
@@ -981,9 +1023,93 @@ mod tests {
 
         let error = download(&config, &format!("{}/f", server.base()), &dest, 2000).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("is empty"), "got {text}");
         assert!(!dest.exists(), "the empty body stayed in the file");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_compressed_download_is_measured_after_it_is_expanded() {
+        // 1000 bytes of `x`, compressed with gzip to 29 bytes.
+        const COMPRESSED: [u8; 29] = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 168, 24, 5, 163, 96, 20, 12, 119, 0, 0, 230,
+            201, 65, 59, 232, 3, 0, 0,
+        ];
+        let server = Server::start(vec![
+            Route::get("/f", COMPRESSED).header("Content-Encoding", "gzip"),
+        ]);
+        let dir = temp_dir("remote-download-gzip");
+        let config = Config::for_test(&dir, &server.base());
+        let url = format!("{}/f", server.base());
+        let dest = dir.join("f.bin");
+
+        let error = download(&config, &url, &dest, 999).unwrap_err();
+        let text = chain(&error);
+        assert!(
+            text.contains("is larger than the limit of 999 bytes"),
+            "got {text}"
+        );
+        assert!(!dest.exists(), "the oversized body stayed in the file");
+
+        assert_eq!(download(&config, &url, &dest, 1000).unwrap(), 1000);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_is_followed_without_the_token() {
+        // The first target is on the same host, and the second on another port.
+        let elsewhere = Server::start(vec![Route::get("/elsewhere", "moved away")]);
+        let server = Server::start(vec![
+            Route::token("sync", r#"{"access_token":"s"}"#),
+            Route::get("/near", "")
+                .status(302)
+                .header("Location", "/here"),
+            Route::get("/here", "moved"),
+            Route::get("/far", "")
+                .status(302)
+                .header("Location", &format!("{}/elsewhere", elsewhere.base())),
+        ]);
+        let dir = temp_dir("remote-redirect");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let near = fetch_text(&config, &format!("{}/near", server.base()), 100).unwrap();
+        let far = fetch_text(&config, &format!("{}/far", server.base()), 100).unwrap();
+
+        assert_eq!((near.as_str(), far.as_str()), ("moved", "moved away"));
+        let sent: Vec<(String, String)> = server
+            .requests()
+            .into_iter()
+            .chain(elsewhere.requests())
+            .filter(|(method, ..)| method == "GET")
+            .map(|(_, path, authorization)| (path, authorization))
+            .collect();
+        let expected = [
+            ("/near", "Bearer s"),
+            ("/here", ""),
+            ("/far", "Bearer s"),
+            ("/elsewhere", ""),
+        ]
+        .map(|(path, authorization)| (path.to_string(), authorization.to_string()));
+        assert_eq!(sent, expected);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_that_never_ends_fails() {
+        let server = Server::start(vec![
+            Route::get("/loop", "")
+                .status(302)
+                .header("Location", "/loop"),
+        ]);
+        let dir = temp_dir("remote-redirect-loop");
+        let config = Config::for_test(&dir, &server.base());
+
+        assert!(fetch_text(&config, &format!("{}/loop", server.base()), 100).is_err());
+        assert_eq!(server.requests().len(), 11, "one request and 10 redirects");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

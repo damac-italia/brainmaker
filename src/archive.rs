@@ -4,11 +4,40 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
+use zip::result::ZipError;
 
 use crate::config::{MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
+use crate::files::{FileContext, FileError};
+
+/// An archive that cannot be extracted.
+#[derive(Debug, Error)]
+pub enum ArchiveError {
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("{} is not a valid zip archive", archive.display())]
+    NotAZip { archive: PathBuf, source: ZipError },
+    #[error("cannot read entry {index} of {}", archive.display())]
+    Entry {
+        index: usize,
+        archive: PathBuf,
+        source: ZipError,
+    },
+    #[error("the archive {} expands past the limit of {MAX_TOTAL_BYTES} bytes", archive.display())]
+    TooLarge { archive: PathBuf },
+    #[error(
+        "the entry {} of {} is larger than the remaining limit of {cap} bytes",
+        entry.display(),
+        archive.display()
+    )]
+    EntryTooLarge {
+        entry: PathBuf,
+        archive: PathBuf,
+        cap: u64,
+    },
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
@@ -24,27 +53,30 @@ pub struct Stats {
 /// `dest` must not exist, or must be empty. The function applies four checks
 /// against a hostile archive:
 ///
-/// 1. It rejects any entry whose path escapes `dest`, including `..` segments
-///    and absolute paths.
+/// 1. It rejects any entry whose path escapes `dest`, including `..` segments.
+///    An absolute path loses its root and stays inside `dest`.
 /// 2. It rejects symbolic links, which can point outside `dest` after the
 ///    extraction.
 /// 3. It stops any single entry at [`MAX_ENTRY_BYTES`].
 /// 4. It stops the whole archive at [`MAX_TOTAL_BYTES`].
-pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
-    let file = File::open(archive)
-        .with_context(|| format!("cannot open the archive {}", archive.display()))?;
-    let mut zip = zip::ZipArchive::new(BufReader::new(file))
-        .with_context(|| format!("{} is not a valid zip archive", archive.display()))?;
+pub fn extract(archive: &Path, dest: &Path) -> Result<Stats, ArchiveError> {
+    let file = File::open(archive).at("open the archive", archive)?;
+    let mut zip =
+        zip::ZipArchive::new(BufReader::new(file)).map_err(|source| ArchiveError::NotAZip {
+            archive: archive.to_path_buf(),
+            source,
+        })?;
 
-    fs::create_dir_all(dest)
-        .with_context(|| format!("cannot create the directory {}", dest.display()))?;
+    fs::create_dir_all(dest).at("create the directory", dest)?;
 
     let mut stats = Stats::default();
 
     for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .with_context(|| format!("cannot read entry {index} of {}", archive.display()))?;
+        let mut entry = zip.by_index(index).map_err(|source| ArchiveError::Entry {
+            index,
+            archive: archive.to_path_buf(),
+            source,
+        })?;
 
         // `enclosed_name` returns None when the path escapes the destination.
         let Some(relative) = entry.enclosed_name() else {
@@ -60,49 +92,46 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
         let target = dest.join(&relative);
 
         if entry.is_dir() {
-            fs::create_dir_all(&target)
-                .with_context(|| format!("cannot create the directory {}", target.display()))?;
+            fs::create_dir_all(&target).at("create the directory", &target)?;
             stats.directories += 1;
             continue;
         }
 
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+            fs::create_dir_all(parent).at("create the directory", parent)?;
         }
 
         let remaining = MAX_TOTAL_BYTES.saturating_sub(stats.bytes);
         if remaining == 0 {
-            bail!(
-                "the archive {} expands past the limit of {MAX_TOTAL_BYTES} bytes",
-                archive.display()
-            );
+            return Err(ArchiveError::TooLarge {
+                archive: archive.to_path_buf(),
+            });
         }
         let cap = MAX_ENTRY_BYTES.min(remaining);
 
-        let out =
-            File::create(&target).with_context(|| format!("cannot create {}", target.display()))?;
+        let out = File::create(&target).at("create", &target)?;
         let mut writer = BufWriter::new(out);
         // Read one byte past the cap so that an oversized entry fails instead
         // of being silently truncated.
         let mut reader = (&mut entry).take(cap + 1);
-        let written = io::copy(&mut reader, &mut writer)
-            .with_context(|| format!("cannot write {}", target.display()))?;
+        let written = io::copy(&mut reader, &mut writer).at("write", &target)?;
         writer
             .into_inner()
-            .with_context(|| format!("cannot flush {}", target.display()))?;
+            .map_err(io::IntoInnerError::into_error)
+            .at("flush", &target)?;
 
         if written > cap {
-            bail!(
-                "the entry {} of {} is larger than the remaining limit of {cap} bytes",
-                relative.display(),
-                archive.display()
-            );
+            return Err(ArchiveError::EntryTooLarge {
+                entry: relative,
+                archive: archive.to_path_buf(),
+                cap,
+            });
         }
 
         stats.bytes += written;
         stats.files += 1;
 
+        #[cfg(unix)]
         apply_mode(&target, entry.unix_mode())?;
     }
 
@@ -117,25 +146,20 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
 /// cannot alter the content after the extraction. It always keeps the owner
 /// able to read and write the file.
 #[cfg(unix)]
-fn apply_mode(path: &Path, mode: Option<u32>) -> Result<()> {
+fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
 
     let Some(mode) = mode else {
         return Ok(());
     };
     let mode = (mode & 0o755) | 0o600;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .with_context(|| format!("cannot set the permissions of {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn apply_mode(_path: &Path, _mode: Option<u32>) -> Result<()> {
-    Ok(())
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).at("set the permissions of", path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -299,6 +323,97 @@ mod tests {
             fs::symlink_metadata(dest.join("link")).is_err(),
             "the link was extracted"
         );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replaces `from` with `to`, of the same length, in each of the two
+    /// headers that the archive holds for an entry.
+    fn patch(archive: &Path, from: &[u8], to: &[u8]) {
+        assert_eq!(from.len(), to.len());
+        let mut bytes = fs::read(archive).unwrap();
+        let places: Vec<usize> = (0..=bytes.len() - from.len())
+            .filter(|&at| &bytes[at..at + from.len()] == from)
+            .collect();
+        assert_eq!(places.len(), 2, "the value is in the two headers alone");
+        for at in places {
+            bytes[at..at + to.len()].copy_from_slice(to);
+        }
+        fs::write(archive, bytes).unwrap();
+    }
+
+    #[test]
+    fn an_absolute_path_stays_inside_the_destination() {
+        let dir = temp_dir("extract-absolute");
+        let archive = dir.join("content.zip");
+        let outside = dir.join("outside.txt");
+        write_zip(
+            &archive,
+            &[
+                (outside.to_str().unwrap(), b"no"),
+                ("/rooted.txt", b"root"),
+                ("C:\\drive.txt", b"drive"),
+            ],
+        );
+
+        let dest = dir.join("out");
+        extract(&archive, &dest).unwrap();
+
+        assert!(!outside.exists(), "an entry left the destination");
+        assert_eq!(fs::read_to_string(dest.join("rooted.txt")).unwrap(), "root");
+        assert_eq!(fs::read_to_string(dest.join("drive.txt")).unwrap(), "drive");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn skips_an_entry_with_a_drive_letter_inside_its_path() {
+        // On Windows, a join with `C:` replaces the path before it.
+        let dir = temp_dir("extract-inner-drive");
+        let archive = dir.join("content.zip");
+        write_zip(
+            &archive,
+            &[("sub/C:escaped.txt", b"no"), ("safe.txt", b"yes")],
+        );
+
+        let dest = dir.join("out");
+        let stats = extract(&archive, &dest).unwrap();
+
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.skipped, 1);
+        assert!(dest.join("safe.txt").exists());
+        assert!(!dest.join("sub").exists());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fails_on_an_entry_that_is_larger_than_it_declares() {
+        let dir = temp_dir("extract-declared-size");
+        let archive = dir.join("content.zip");
+        write_zip(&archive, &[("notes.md", &[b'x'; 1000])]);
+        patch(&archive, &1000u32.to_le_bytes(), &10u32.to_le_bytes());
+
+        let error = extract(&archive, &dir.join("out")).unwrap_err();
+
+        let text = chain(&error);
+        assert!(text.contains("cannot write"), "got {text}");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_of_two_entries_with_one_name_is_extracted() {
+        let dir = temp_dir("extract-duplicate");
+        let archive = dir.join("content.zip");
+        write_zip(&archive, &[("one.txt", b"first"), ("two.txt", b"last")]);
+        patch(&archive, b"two.txt", b"one.txt");
+
+        let dest = dir.join("out");
+        let stats = extract(&archive, &dest).unwrap();
+
+        assert_eq!(stats.files, 1);
+        assert_eq!(fs::read_to_string(dest.join("one.txt")).unwrap(), "last");
 
         fs::remove_dir_all(&dir).unwrap();
     }

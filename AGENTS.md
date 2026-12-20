@@ -1,130 +1,169 @@
-# Rules of this repository
+# Working on brainmaker
 
-This file states the rules of the repository for a contributor and for a coding agent. Read it
-before you change anything.
+`brainmaker` is a single Rust binary that keeps `~/.brainmaker/content` in step
+with a content API, replaces itself with signed releases, links content into
+`~/.claude`, uploads outbox notes and structured diagnostics, and carries the
+`admin` subcommands. A second binary, `brainmaker-sign`
+(`src/bin/brainmaker-sign.rs`), builds only with `--features sign` and never
+ships to clients.
 
-## What this is
+## Reading order
 
-`brainmaker` is one Rust binary. It keeps `~/.brainmaker/content` in step with a content API. It
-replaces itself with a signed newer build. It links the content into `~/.claude`.
+1. Global VM rules (`/etc/orc/AGENTS.md`) and the task brief.
+2. [docs/INDEX.md](docs/INDEX.md) to find the document that owns the subject.
+3. [docs/security.md](docs/security.md) before changing auth, crypto, archive
+   extraction, outbox upload, diagnostics, or removal logic.
+4. [docs/architecture.md](docs/architecture.md) and
+   [docs/adr/INDEX.md](docs/adr/INDEX.md) before changing module boundaries,
+   dependencies, or core invariants.
+5. `arch-writing` skill before editing any human-facing documentation, manual
+   page, ADR, or error message.
 
-A second binary, `brainmaker-sign`, is in `tools/sign.rs`. It builds only with `--features sign`.
-It never ships to a client.
+## Fact ownership
 
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the modules and the decisions behind them.
-[`docs/SECURITY.md`](docs/SECURITY.md) describes the trust model.
-
-## Check your work
-
-Run `scripts/check.sh`. It runs the three commands of the `test` workflow, with the same arguments.
-A plain `cargo test` skips `tools/sign.rs`. The script does not skip it.
+| Subject | Authoritative file |
+|---|---|
+| Overview, toolchain, common commands, license | [README.md](README.md) |
+| Documentation catalog | [docs/INDEX.md](docs/INDEX.md) |
+| Operator and administrator usage guide | [docs/guide.md](docs/guide.md) |
+| Signing keys, Forgejo/GitHub workflows, release steps, local builds | [docs/releasing.md](docs/releasing.md) |
+| `brainmaker` CLI commands, options, outputs, env vars, exit codes | [docs/man/brainmaker.md](docs/man/brainmaker.md) |
+| `brainmaker-sign` CLI usage and payload checks | [docs/man/brainmaker-sign.md](docs/man/brainmaker-sign.md) |
+| Provisioning file format, discovery, and route keys | [docs/man/brainmaker.env.md](docs/man/brainmaker.env.md) |
+| HTTP routes, diagnostic report schema, removal order schema | [docs/server-api.md](docs/server-api.md) |
+| Components, module graph, boundaries, on-disk data model | [docs/architecture.md](docs/architecture.md) |
+| Runtime execution paths and sequence diagrams | [docs/flow.md](docs/flow.md) |
+| Trust model, trust boundaries, size caps, dependency policy | [docs/security.md](docs/security.md) |
+| Architectural decisions (`ADR-0001` through `ADR-0019`) | [docs/adr/INDEX.md](docs/adr/INDEX.md) |
+| Unbuilt design proposals | [docs/design/scheduled-agent.md](docs/design/scheduled-agent.md), [docs/design/status-and-agent-health.md](docs/design/status-and-agent-health.md) |
+| Release history and release notes source | [CHANGELOG.md](CHANGELOG.md) |
+| Standard version, metadata, and declared deviations | [arch.toml](arch.toml) and [arch.lock](arch.lock) |
+| Pinned Rust toolchain | [rust-toolchain.toml](rust-toolchain.toml) |
+| Authoritative verification gate | [tools/check](tools/check) |
 
 ## Files that you must never open, print, or commit
 
-- `signing.key`, `content-signing.key`, and `removal-signing.key`, in the repository root, are
-  private signing keys. So is `removal-signing.key` under the root of an install, which
-  `admin retire` signs with.
-- `brainmaker.env`, `.brainmaker.env`, and any `*.env` file hold a client secret.
+- `signing.key`, `content-signing.key`, and `removal-signing.key` in the
+  repository root are private signing keys. So is `removal-signing.key` under
+  an installation root, which `admin retire` signs with.
+- `brainmaker.env`, `.brainmaker.env`, and any `*.env` file hold a client
+  secret.
 
-`.gitignore` excludes all of these files. It excludes `dist/` too.
+`.gitignore` excludes all of these files and `dist/`.
 
-## Rules of the code
+## Hard invariants and safety rules
 
-- In `src/`, only `src/main.rs` prints to standard output. Every other module returns an
-  `anyhow::Result`, or reports through the `log` closure that it receives.
-- No URL with a host may enter `src/config.rs`, `src/auth.rs`, or the help text in `src/cli.rs`. A
-  test fails when one does. A document that names the host of the content API uses
-  `api.example.test`.
-- Never print, log, or format a client identifier, a client secret, or an access token into text
-  that a person or a log can read. The admin commands are the one exception: they print the client
-  IDs that the server reports, because the admin needs them to tell two machines apart, and a client
-  ID alone authenticates nothing. No command prints the credential of the machine it runs on.
-- The diagnostic report and the run log hold words from fixed lists, bounded numbers, content
-  hashes, and versions, and nothing else. Never add a field that holds free text: no error
-  message, no path, no URL, no name and no text of a note. A failure enters the run log as a
-  `Cause` from `src/cause.rs`, and a refused note as a `Rule` from `src/outbox.rs`. A new word
-  needs the same word in the server, which stores no word that it does not know.
-- The server never tells the client what to send or what to run. Nothing that a command does may
-  depend on the body of the answer to a diagnostic report, or to a removal report.
-- The removal order is the one thing that a client does on the word of another. It is not the word
-  of the server: `sync` obeys an order only when a key in `REMOVAL_KEYS` signed it and its payload
-  names this client, and `src/removal.rs` is the one place that decides. An order makes the client
-  run `uninstall`, and it can do nothing else. Never add a second order, a field that widens what
-  an order removes, or a way to obey without the signature check. A change to this rule needs the
-  maintainer's word. See "The removal order" in [`docs/SECURITY.md`](docs/SECURITY.md).
-- `removal::Signer` is the one place that reads a private key from outside the sealed store, for
-  `admin retire`. Never print, log, send, or write that key, and never sign anything with it but a
-  removal order and the probe that checks the key.
-- Check a value from the network before it enters a URL, a path, or a header.
-- `PUBLIC_KEYS`, `CONTENT_KEYS`, and `REMOVAL_KEYS` in `src/signature.rs` keep one key per line. No
-  key may be in two lists. The release workflow reads the first two lists with `sed` and `grep`.
-  `REMOVAL_KEYS` may be empty: such a build obeys no removal order.
-- The release profile sets `panic = "abort"`. Code that handles a value from the network must not
-  be able to panic.
-- The code has no `#[allow(...)]` attribute. Do not add one.
-- A new dependency needs a review. See "Dependency policy" in
-  [`docs/SECURITY.md`](docs/SECURITY.md). Commit `Cargo.lock` with the new dependency.
+- **Everything on `master` becomes public on GitHub at the next release.**
+  Never put an internal host, a customer endpoint, or any personal data into
+  any repository file or commit message. Use `api.example.test` as the only
+  example host and say "the maintainer", never a person's name.
+- **No URL with a host** may enter the configuration module (`src/config.rs` and
+  the files below `src/config/`), the authentication module (`auth`), or the CLI
+  help text (`cli`). Unit tests fail when one does.
+- **Never print, log, or format a client identifier, client secret, or access
+  token** into text a person or log can read. The admin commands are the one
+  exception: they print client IDs reported by the server so the administrator
+  can distinguish machines, and a client ID alone authenticates nothing. No
+  command ever prints the credential of the machine it runs on.
+- **The diagnostic report and run log hold fixed words, bounded numbers,
+  content hashes, and versions, and nothing else.** Never add a free-text field
+  (no error message, path, URL, note name, or note text). Failures enter the
+  run log as a `Cause` (`cause`) and refused notes as a `Rule` (`outbox::note`).
+  Any new word requires matching support on the server, which rejects unknown
+  words.
+- **The server never tells the client what to send or run.** Nothing a command
+  does may depend on the response body of a diagnostic report or removal report.
+- **The removal order is the one thing a client obeys on another party's
+  word**, and that word is a key in `REMOVAL_KEYS`, never the server. `sync`
+  obeys only when `removal` verifies the signature against `REMOVAL_KEYS` and
+  matches this client's ID. An order runs `uninstall` and can do nothing else.
+  Never add a second order, a field widening what an order removes, or a path
+  that skips signature verification without the maintainer's word. See
+  [docs/security.md](docs/security.md#the-removal-order) and
+  [ADR-0017](docs/adr/0017-signed-removal-order.md).
+- **`removal::Signer` is the single place** that reads a private key from
+  outside the sealed store (for `admin retire`). Never print, log, send, or
+  write that key, and sign nothing with it except removal orders and the
+  startup probe that checks the key against `REMOVAL_KEYS`.
+- **Validate every network value** before it enters a URL, path, or header.
+- **Key lists stay one key per line and disjoint.** `PUBLIC_KEYS`,
+  `CONTENT_KEYS`, and `REMOVAL_KEYS` in `src/signature.rs` keep one 64-hex key
+  per line; no key may appear in two lists. `.github/workflows/release.yml`
+  parses the first two blocks with `sed` and `grep`. `REMOVAL_KEYS` may be
+  empty, in which case the binary obeys no removal orders.
+- **No panics on network data.** The release profile sets `panic = "abort"`, so
+  code handling network input must not panic.
+- **Only `src/main.rs` and the files below `src/commands/` print to standard
+  output.** No other module of `brainmaker` does: each one returns a typed error
+  or reports through the `log` closure it receives.
+- **No `#[allow(...)]` attributes.** Do not suppress compiler or clippy lints.
+- **Do not hand-edit managed files.** `arch sync` generates `arch.lock`,
+  `.editorconfig`, `.shellcheckrc`, `clippy.toml`, and `rustfmt.toml`.
+- **Exact dependency pins and review.** Every requirement in `Cargo.toml` is an
+  exact `=` pin with `default-features = false`. Any new dependency needs a
+  review (see [docs/security.md](docs/security.md#dependency-policy) and
+  [ADR-0018](docs/adr/0018-minimal-dependency-set-and-arch-crate-deviation.md)),
+  and `Cargo.lock` must be committed with the change.
 
-## Rules of the tests
+## Checks, builds, and traps
 
-- Put the tests in a `#[cfg(test)] mod tests` block in the file that they cover.
-- Write a test name as a sentence in snake_case.
-- A test uses no network host other than the loopback address, no real home directory, and no fixed
-  path for a file that it reads or writes. A test that needs a directory makes its own directory
-  under `std::env::temp_dir()`.
+- **One gate:** run `tools/check` (or `orc-build check` in an orc task). It
+  runs the toolchain pin check, `sh -n` and `shellcheck` on `tools/*`,
+  `tools/fmt --check`, `cargo clippy --locked --workspace --all-targets --features sign -- -D warnings`,
+  `arch check`, and `tools/test`. Plain `cargo test` skips
+  `src/bin/brainmaker-sign.rs`; `tools/check` includes it.
+- **Keep `target/` inside the checkout.** Every build goes into `target/` of
+  the checkout, which can live on a shared RAM tmpfs. Never set
+  `CARGO_TARGET_DIR` in a script, `.cargo/config.toml`, or doc. The sole
+  exception is the compiled `arch` binary cached by `tools/arch`.
+- **Platforms:** releases target Linux, macOS, and Windows. Code gated by
+  `#[cfg(target_os = ...)]` or `#[cfg(windows)]` does not compile on Linux, so
+  local Linux checks do not verify it. `.github/workflows/release.yml`'s `test`
+  job is the only place macOS and Windows compile and test, and a failure there
+  stops a release rather than a Forgejo merge. Always construct test paths with
+  `Path::join`, never hardcoded `/` separators.
 
-## Platforms
+## Testing rules
 
-The release builds macOS, Linux, and Windows. Code under `#[cfg(target_os = ...)]` or
-`#[cfg(windows)]` does not compile on the other systems, so a local run does not check it.
+- Put unit tests in `#[cfg(test)] mod tests` inside the module they cover.
+  Integration tests for scripts or binary contracts belong in `tests/` (such as
+  `tests/release_notes.rs`, `tests/man_page.rs`, and `tests/command_line.rs`,
+  which compares exit codes and output with `tests/command_line.txt`).
+- Write test names as `snake_case` sentences.
+- Tests must use loopback addresses only, never the real home directory, and
+  unique temporary directories under `std::env::temp_dir()`.
+- Use `testutil` helpers (loopback HTTP server, test signer, zip builder) for
+  tests that need a server. Construct token routes with `Route::token` so each
+  test declares the expected scope. Remember the mock server returns `404` for
+  unregistered routes; tests for new endpoints must still pass against an older
+  server lacking that route.
+- `diagnostics` and `removal` read or clean `~/.claude`; in tests they touch no
+  directory outside the root unless registered with
+  `diagnostics::look_in_this_test`.
+- Trust test keys with `Signer::trust` for software manifests and content
+  releases, and `Signer::trust_for_removal` for removal orders.
 
-The `test` workflow runs on Linux, macOS, and Windows. A failed test on any of the three systems
-blocks a merge. A path in a test must suit each system: build it with `Path::join`, and do not
-write `/` as a separator.
+## Update checklist
 
-## Tests that need a server
-
-`src/testutil.rs` is built for tests alone. It holds a small HTTP server on the loopback address, a
-signer whose key a test makes the client trust, and a zip builder. A test that needs a server uses
-these helpers.
-
-The server records the headers and the body of each request. A route can send response headers,
-give its replies in order, and, for the token route, answer only the scope that the form names.
-Build a token route with `Route::token`, so that a test states which scope it expects.
-
-The server answers 404 for a route that it does not have, as a server older than that route does.
-A test of a new request must also pass against a server with no route for it.
-
-The diagnostic report reads `~/.claude` to say whether `link` connected Claude. In a test it reads
-no directory outside the root, unless the test names one with `diagnostics::look_in_this_test`. A
-removal order removes what `link` wrote from the same directory, so a test that obeys an order
-names that directory first, with the same function.
-
-A test signs a removal order with a key that `Signer::trust_for_removal` makes the client trust.
-`Signer::trust` covers the software manifest and the content release, and no removal order.
-
-## Documents
-
-`README.md` and `docs/*.md` are maintained with a tool named docsgen. `docs/.docsgen.json` records a
-hash for each document and for each source file that it describes. `docs/FLOW.md` cites source
-lines, so a change that moves code makes a citation wrong.
-
-When you change behaviour, change the text of the document that describes it. Leave
-`docs/.docsgen.json` alone. Say in the pull request which documents need a docsgen run.
-
-The documents use Simplified Technical English: short sentences, active voice, one meaning per word.
+- Update the authoritative document in the Fact ownership table whenever
+  behavior, options, routes, limits, or structure changes, and bump
+  `verified = YYYY-MM-DD` on every modified file under `docs/`.
+- Keep `docs/man/brainmaker.md` in sync with `brainmaker --help` and
+  `brainmaker admin --help` (`tests/man_page.rs` enforces coverage).
+- Record durable architectural choices as a new sequential ADR under
+  `docs/adr/` and register it in [docs/adr/INDEX.md](docs/adr/INDEX.md).
+  Declare any new `arch` deviation in `arch.toml` pointing to an accepted ADR.
+- Run `tools/check-docs` for documentation-only changes, and `tools/check`
+  before committing code changes.
 
 ## Commits and releases
 
-A commit message has a conventional-commit subject, such as `fix(link): ...`. Body lines follow the
-subject. Each body line starts with ` - ` (a space, a hyphen, a space). The commits of this
-repository put the body lines directly under the subject, with no blank line between them. This is
-a real message from `git log`:
-
-```text
-chore(release): raise the version to 0.1.6
- - Set the crate version to 0.1.6 in Cargo.toml and Cargo.lock
-```
-
-A release is a version change in `Cargo.toml` and `Cargo.lock`, then a tag `v<version>`. See
-"Release steps" in [`README.md`](README.md). Never push a tag without an instruction to do so.
+- Commit every change through `ship` (`ship plan`, then `ship commit --stdin`).
+  Use an imperative conventional-commit subject (`type(scope): summary`, at
+  most 72 characters, lowercase after `: `, no trailing period) followed on
+  line 2 with no blank line by `- ` bullets stating what changed and why.
+- Releases bump `Cargo.toml` and `Cargo.lock` and add a version section to
+  `CHANGELOG.md` through a Forgejo pull request. The maintainer then tags
+  `v<version>` and pushes `master` and the tag to GitHub
+  (`git push github master v<version>`). See
+  [docs/releasing.md](docs/releasing.md). Never push a tag without instruction.

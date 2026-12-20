@@ -32,10 +32,47 @@
 //! [`REMOVAL_KEYS`]. A key signs one kind of document and no other, so each
 //! holder has one capability.
 
-use anyhow::{Context, Result, bail};
 use ring::signature::{self, UnparsedPublicKey};
+use thiserror::Error;
 
-use crate::cause::{self, Cause};
+/// A document that this binary does not accept.
+#[derive(Debug, Error)]
+#[error("{document}")]
+pub struct SignatureError {
+    /// The document, as the text names it.
+    document: &'static str,
+    #[source]
+    pub reason: Reason,
+}
+
+/// Why a signature check failed.
+#[derive(Debug, Error)]
+pub enum Reason {
+    #[error(
+        "this build trusts no signing key for this document, so it cannot check it and \
+         will not act on it. Add the public key to PUBLIC_KEYS, CONTENT_KEYS, or \
+         REMOVAL_KEYS in src/signature.rs and build again."
+    )]
+    NoTrustedKey,
+    #[error("the document carries a malformed signature")]
+    Malformed(#[source] HexError),
+    #[error("compiled-in key {index} in src/signature.rs is not a usable public key")]
+    UnusableKey { index: usize, source: HexError },
+    #[error(
+        "it carries no signature from a key this binary trusts. \
+         Another key signed it, or something altered it after it was signed."
+    )]
+    Untrusted,
+}
+
+/// A text that is not the hexadecimal form of a value with a known length.
+#[derive(Debug, Error)]
+pub enum HexError {
+    #[error("expected {expected} hexadecimal characters, got {got}")]
+    Length { expected: usize, got: usize },
+    #[error("{0:?} is not a hexadecimal character")]
+    Character(char),
+}
 
 /// Length of an Ed25519 public key, in bytes.
 const PUBLIC_KEY_LEN: usize = 32;
@@ -157,21 +194,27 @@ fn trusted(compiled: &[&str]) -> Vec<String> {
     if let Some(keys) = TEST_KEYS.with(|slot| slot.borrow().clone()) {
         return keys;
     }
-    compiled.iter().map(|key| key.to_string()).collect()
+    compiled.iter().map(ToString::to_string).collect()
 }
 
 /// Checks `signature` against `payload`, using the software keys.
-pub fn verify(payload: &[u8], signature: &str) -> Result<()> {
+pub fn verify(payload: &[u8], signature: &str) -> Result<(), SignatureError> {
     let keys = trusted(PUBLIC_KEYS);
     let listed: Vec<&str> = keys.iter().map(String::as_str).collect();
-    verify_with(&listed, payload, signature).context("the software manifest")
+    verify_with(&listed, payload, signature).map_err(|reason| SignatureError {
+        document: "the software manifest",
+        reason,
+    })
 }
 
 /// Checks `signature` against `payload`, using the content keys.
-pub fn verify_content(payload: &[u8], signature: &str) -> Result<()> {
+pub fn verify_content(payload: &[u8], signature: &str) -> Result<(), SignatureError> {
     let keys = trusted(CONTENT_KEYS);
     let listed: Vec<&str> = keys.iter().map(String::as_str).collect();
-    verify_with(&listed, payload, signature).context("the content release")
+    verify_with(&listed, payload, signature).map_err(|reason| SignatureError {
+        document: "the content release",
+        reason,
+    })
 }
 
 /// The removal keys for one check: [`REMOVAL_KEYS`], or a test's own keys.
@@ -180,36 +223,33 @@ fn trusted_for_removal() -> Vec<String> {
     if let Some(keys) = TEST_REMOVAL_KEYS.with(|slot| slot.borrow().clone()) {
         return keys;
     }
-    REMOVAL_KEYS.iter().map(|key| key.to_string()).collect()
+    REMOVAL_KEYS.iter().map(ToString::to_string).collect()
 }
 
 /// Checks `signature` against `payload`, using the removal keys.
-pub fn verify_removal(payload: &[u8], signature: &str) -> Result<()> {
+pub fn verify_removal(payload: &[u8], signature: &str) -> Result<(), SignatureError> {
     let keys = trusted_for_removal();
     let listed: Vec<&str> = keys.iter().map(String::as_str).collect();
-    verify_with(&listed, payload, signature).context("the removal order")
+    verify_with(&listed, payload, signature).map_err(|reason| SignatureError {
+        document: "the removal order",
+        reason,
+    })
 }
 
 /// Checks `signature` against `payload`, using `keys`.
 ///
 /// The function returns `Ok` as soon as one key accepts the signature. Every
 /// value it reads is public, so the loop leaks nothing through its timing.
-fn verify_with(keys: &[&str], payload: &[u8], signature: &str) -> Result<()> {
+fn verify_with(keys: &[&str], payload: &[u8], signature: &str) -> Result<(), Reason> {
     if keys.is_empty() {
-        return Err(untrusted(
-            "this build trusts no signing key for this document, so it cannot check it and \
-             will not act on it. Add the public key to PUBLIC_KEYS, CONTENT_KEYS, or \
-             REMOVAL_KEYS in src/signature.rs and build again.",
-        ));
+        return Err(Reason::NoTrustedKey);
     }
 
-    let signature_bytes = decode_hex(signature.trim(), SIGNATURE_LEN)
-        .context("the document carries a malformed signature")?;
+    let signature_bytes = decode_hex(signature.trim(), SIGNATURE_LEN).map_err(Reason::Malformed)?;
 
     for (index, key) in keys.iter().enumerate() {
-        let key_bytes = decode_hex(key.trim(), PUBLIC_KEY_LEN).with_context(|| {
-            format!("compiled-in key {index} in src/signature.rs is not a usable public key")
-        })?;
+        let key_bytes = decode_hex(key.trim(), PUBLIC_KEY_LEN)
+            .map_err(|source| Reason::UnusableKey { index, source })?;
 
         let public_key = UnparsedPublicKey::new(&signature::ED25519, key_bytes);
         if public_key.verify(payload, &signature_bytes).is_ok() {
@@ -217,26 +257,16 @@ fn verify_with(keys: &[&str], payload: &[u8], signature: &str) -> Result<()> {
         }
     }
 
-    Err(untrusted(
-        "it carries no signature from a key this binary trusts. \
-         Another key signed it, or something altered it after it was signed.",
-    ))
-}
-
-/// An error for a document that no trusted key signed. It prints `text`, and a
-/// report names its cause as a signature.
-fn untrusted(text: &str) -> anyhow::Error {
-    cause::failed(Cause::Signature, None, text.to_string())
+    Err(Reason::Untrusted)
 }
 
 /// Decodes a hexadecimal string into exactly `expected` bytes.
-fn decode_hex(text: &str, expected: usize) -> Result<Vec<u8>> {
+fn decode_hex(text: &str, expected: usize) -> Result<Vec<u8>, HexError> {
     if text.len() != expected * 2 {
-        bail!(
-            "expected {} hexadecimal characters, got {}",
-            expected * 2,
-            text.len()
-        );
+        return Err(HexError::Length {
+            expected: expected * 2,
+            got: text.len(),
+        });
     }
 
     let mut out = Vec::with_capacity(expected);
@@ -246,18 +276,19 @@ fn decode_hex(text: &str, expected: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn digit(byte: u8) -> Result<u8> {
+fn digit(byte: u8) -> Result<u8, HexError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        other => bail!("{:?} is not a hexadecimal character", other as char),
+        other => Err(HexError::Character(other as char)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
@@ -402,7 +433,7 @@ mod tests {
         verify(payload, &signature).unwrap();
         verify_content(payload, &signature).unwrap();
         trust_for_removal_in_this_test(&[]);
-        let error = format!("{:#}", verify_removal(payload, &signature).unwrap_err());
+        let error = chain(&verify_removal(payload, &signature).unwrap_err());
         assert!(error.contains("the removal order"), "got {error}");
         assert!(error.contains("trusts no signing key"), "got {error}");
 

@@ -8,9 +8,74 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
 
-use crate::url;
+use crate::files::{FileContext, FileError};
+use crate::url::{self, BaseUrlError};
+
+/// A provisioning file, or a set of settings, that this program cannot use.
+///
+/// No variant holds text of the file. Any line can be a part of the client
+/// secret that wrapped onto a line of its own, so an error names the line by
+/// its number, and a value by its key.
+#[derive(Debug, Error)]
+pub enum ProvisionError {
+    #[error("the provisioning file has no {KEY_API_BASE} line")]
+    NoBase,
+    #[error("{key} has leading or trailing whitespace")]
+    Whitespace { key: &'static str },
+    #[error(transparent)]
+    BaseUrl(#[from] BaseUrlError),
+    #[error(
+        "{old} is now called {new}. Rename the key, or ask your administrator for a new brainmaker.env file."
+    )]
+    Renamed {
+        old: &'static str,
+        new: &'static str,
+    },
+    #[error(
+        "{KEY_LEGACY_TOKEN} is no longer read. The server now issues a short-lived \
+         token, so the configuration needs {}. Ask your administrator for a new \
+         brainmaker.env file.",
+        CREDENTIAL_KEYS.join(", ")
+    )]
+    LegacyToken,
+    #[error(
+        "the configuration has {} but not {}. Supply all three keys, or none of them.",
+        present.join(", "),
+        missing.join(", ")
+    )]
+    HalfCredential {
+        present: Vec<&'static str>,
+        missing: Vec<&'static str>,
+    },
+    /// The line has no `=`, so it assigns no value to a key.
+    #[error("line {line} is not KEY=VALUE")]
+    NotKeyValue { line: usize },
+    #[error("line {line} has an empty key")]
+    EmptyKey { line: usize },
+    #[error("line {line} has an invalid key: a key holds only ASCII letters, digits, '_', and '.'")]
+    InvalidKey { line: usize },
+    #[error("the provisioning file holds no KEY=VALUE line")]
+    Empty,
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("{} is {size} bytes, larger than the limit of {MAX_BYTES} bytes", path.display())]
+    TooLarge { path: PathBuf, size: u64 },
+    #[error("cannot parse {}", path.display())]
+    Parse {
+        path: PathBuf,
+        source: Box<ProvisionError>,
+    },
+    #[error("{} is not a usable provisioning file", path.display())]
+    Unusable {
+        path: PathBuf,
+        source: Box<ProvisionError>,
+    },
+    /// `by` is the option or the variable that names the file.
+    #[error("{by} names {path}, which is not a file")]
+    NotAFile { by: &'static str, path: String },
+}
 
 /// Required. Base of every content and software route, with no trailing slash.
 ///
@@ -19,7 +84,7 @@ use crate::url;
 /// the service that serves the content and the software.
 pub const KEY_API_BASE: &str = "BRAINMAKER_API_BASE";
 
-/// Base of the OAuth2 routes on the authorisation service.
+/// Base of the `OAuth2` routes on the authorisation service.
 pub const KEY_JWT_ENDPOINT: &str = "SWETSI_JWT_ENDPOINT";
 
 /// Client identifier for the client-credentials grant.
@@ -119,9 +184,18 @@ const MAX_BYTES: u64 = 64 * 1024;
 ///
 /// Unknown keys are kept, so a file written for a later version survives a
 /// round trip through the sealed store.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The settings hold the client secret, so their [`std::fmt::Debug`] output
+/// names the keys alone.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     values: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.values.keys()).finish()
+    }
 }
 
 impl Settings {
@@ -179,20 +253,22 @@ impl Settings {
     }
 
     /// Fails when a required key is absent or unusable.
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<(), ProvisionError> {
         check_renamed_keys(|key| self.value(key).is_some())?;
 
         let Some(base) = self.api_base() else {
-            bail!("the provisioning file has no {KEY_API_BASE} line");
+            return Err(ProvisionError::NoBase);
         };
         if base.trim() != base {
-            bail!("{KEY_API_BASE} has leading or trailing whitespace");
+            return Err(ProvisionError::Whitespace { key: KEY_API_BASE });
         }
         url::check_base_url(KEY_API_BASE, base)?;
 
         if let Some(endpoint) = self.jwt_endpoint() {
             if endpoint.trim() != endpoint {
-                bail!("{KEY_JWT_ENDPOINT} has leading or trailing whitespace");
+                return Err(ProvisionError::Whitespace {
+                    key: KEY_JWT_ENDPOINT,
+                });
             }
             url::check_base_url(KEY_JWT_ENDPOINT, endpoint)?;
         }
@@ -207,12 +283,10 @@ impl Settings {
 /// Fails when a source still carries a key under its old name.
 ///
 /// `present` reports whether one key holds a non-empty value.
-pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<()> {
+pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<(), ProvisionError> {
     for (old, new) in RENAMED_KEYS {
         if present(old) && !present(new) {
-            bail!(
-                "{old} is now called {new}. Rename the key, or ask your administrator for a new brainmaker.env file."
-            );
+            return Err(ProvisionError::Renamed { old, new });
         }
     }
     Ok(())
@@ -225,8 +299,11 @@ pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<()> {
 ///
 /// All three keys, or none of them, is usable. None of them means brainmaker
 /// sends no `Authorization` header, which suits a local test server.
-pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>) -> Result<()> {
-    let missing: Vec<&str> = CREDENTIAL_KEYS
+pub fn check_credential_set(
+    present: impl Fn(&str) -> bool,
+    legacy: Option<&str>,
+) -> Result<(), ProvisionError> {
+    let missing: Vec<&'static str> = CREDENTIAL_KEYS
         .into_iter()
         .filter(|key| !present(key))
         .collect();
@@ -237,25 +314,18 @@ pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>
 
     if missing.len() == CREDENTIAL_KEYS.len() {
         if legacy.is_some() {
-            bail!(
-                "{KEY_LEGACY_TOKEN} is no longer read. The server now issues a short-lived \
-                 token, so the configuration needs {}. Ask your administrator for a new \
-                 brainmaker.env file.",
-                CREDENTIAL_KEYS.join(", ")
-            );
+            return Err(ProvisionError::LegacyToken);
         }
         return Ok(());
     }
 
-    bail!(
-        "the configuration has {} but not {}. Supply all three keys, or none of them.",
-        CREDENTIAL_KEYS
+    Err(ProvisionError::HalfCredential {
+        present: CREDENTIAL_KEYS
             .into_iter()
             .filter(|key| present(key))
-            .collect::<Vec<_>>()
-            .join(", "),
-        missing.join(", ")
-    )
+            .collect(),
+        missing,
+    })
 }
 
 /// Parses `KEY=VALUE` text.
@@ -263,7 +333,7 @@ pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>
 /// The parser skips blank lines and lines that start with `#`. It accepts an
 /// optional `export ` prefix, and it strips one pair of matching single or
 /// double quotes from a value.
-pub fn parse(text: &str) -> Result<Settings> {
+pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
     let mut values = BTreeMap::new();
 
     for (index, raw) in text.lines().enumerate() {
@@ -275,25 +345,25 @@ pub fn parse(text: &str) -> Result<Settings> {
         let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
 
         let Some((key, value)) = line.split_once('=') else {
-            bail!("line {} is not KEY=VALUE: {raw:?}", index + 1);
+            return Err(ProvisionError::NotKeyValue { line: index + 1 });
         };
 
         let key = key.trim();
         if key.is_empty() {
-            bail!("line {} has an empty key", index + 1);
+            return Err(ProvisionError::EmptyKey { line: index + 1 });
         }
         if !key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         {
-            bail!("line {} has the invalid key {key:?}", index + 1);
+            return Err(ProvisionError::InvalidKey { line: index + 1 });
         }
 
         values.insert(key.to_string(), unquote(value.trim()).to_string());
     }
 
     if values.is_empty() {
-        bail!("the provisioning file holds no KEY=VALUE line");
+        return Err(ProvisionError::Empty);
     }
 
     Ok(Settings { values })
@@ -310,23 +380,26 @@ fn unquote(value: &str) -> &str {
 }
 
 /// Reads and parses a provisioning file.
-pub fn read(path: &Path) -> Result<Settings> {
-    let size = std::fs::metadata(path)
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .len();
+pub fn read(path: &Path) -> Result<Settings, ProvisionError> {
+    let size = std::fs::metadata(path).at("read", path)?.len();
     if size > MAX_BYTES {
-        bail!(
-            "{} is {size} bytes, larger than the limit of {MAX_BYTES} bytes",
-            path.display()
-        );
+        return Err(ProvisionError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+        });
     }
 
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let settings = parse(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+    let text = std::fs::read_to_string(path).at("read", path)?;
+    let settings = parse(&text).map_err(|source| ProvisionError::Parse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
     settings
         .validate()
-        .with_context(|| format!("{} is not a usable provisioning file", path.display()))?;
+        .map_err(|source| ProvisionError::Unusable {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
     Ok(settings)
 }
 
@@ -345,10 +418,13 @@ pub fn read(path: &Path) -> Result<Settings> {
 /// hook runs `sync` inside whatever project is open, and once the settings are
 /// sealed, a file of that name in a project must not be imported over them and
 /// deleted. A later change of endpoint goes through steps 1 to 3.
-pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf>> {
+pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf>, ProvisionError> {
     if let Some(path) = explicit {
         if !path.is_file() {
-            bail!("--config names {}, which is not a file", path.display());
+            return Err(ProvisionError::NotAFile {
+                by: "--config",
+                path: path.display().to_string(),
+            });
         }
         return Ok(Some(path.to_path_buf()));
     }
@@ -356,7 +432,10 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
     if let Ok(value) = std::env::var(CONFIG_PATH_ENV) {
         let path = PathBuf::from(&value);
         if !path.is_file() {
-            bail!("{CONFIG_PATH_ENV} names {value}, which is not a file");
+            return Err(ProvisionError::NotAFile {
+                by: CONFIG_PATH_ENV,
+                path: value,
+            });
         }
         return Ok(Some(path));
     }
@@ -389,6 +468,8 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
+    use crate::testutil::temp_dir;
 
     #[test]
     fn parses_a_plain_file() {
@@ -454,6 +535,71 @@ mod tests {
             parse("BRAINMAKER_API_BASE=https://api.example.test/v1\nSWETSI_CLIENT_SECRET=abc\n")
                 .unwrap();
         assert_eq!(parse(&settings.to_text()).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_settings_debug_output_never_shows_a_value() {
+        let settings = parse("SWETSI_CLIENT_ID=the-id\nSWETSI_CLIENT_SECRET=the-secret\n").unwrap();
+        let shown = format!("{settings:?}");
+        assert!(shown.contains(KEY_CLIENT_SECRET), "got {shown}");
+        assert!(
+            !shown.contains("the-id") && !shown.contains("the-secret"),
+            "the debug output shows a value"
+        );
+    }
+
+    /// Fails when `shown` holds four characters in a row of `value`.
+    fn holds_no_part_of(value: &str, shown: &str) {
+        for part in value.as_bytes().windows(4) {
+            let part = std::str::from_utf8(part).unwrap();
+            assert!(!shown.contains(part), "{part:?} is in {shown}");
+        }
+    }
+
+    #[test]
+    fn an_error_for_a_wrapped_secret_names_the_line_and_holds_no_part_of_it() {
+        let dir = temp_dir("provision-wrapped");
+        let path = dir.join("given.env");
+        // The second half of a secret that an editor or a mail program moved
+        // to a line of its own: with no `=`, and as base64 with its padding.
+        for wrapped in ["kX7vQp2mZr9w", "kX7v+Qp2m/Zr9w==", "kX7v/Qp2mZr9w="] {
+            std::fs::write(
+                &path,
+                format!(
+                    "# issued\nBRAINMAKER_API_BASE=https://api.example.test/v1\n\
+                     SWETSI_CLIENT_SECRET=first-half\n{wrapped}\n"
+                ),
+            )
+            .unwrap();
+            let error = read(&path).unwrap_err();
+            let (text, debug) = (chain(&error), format!("{error:?}"));
+            assert!(text.contains("line 4 "), "got {text}");
+            assert!(debug.contains("line: 4 "), "got {debug}");
+            for shown in [&text, &debug] {
+                holds_no_part_of(wrapped, shown);
+                holds_no_part_of("first-half", shown);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_error_for_a_base_url_names_the_key_and_holds_no_part_of_the_value() {
+        // A secret pasted after the wrong key, and one inside a URL.
+        for key in [KEY_API_BASE, KEY_JWT_ENDPOINT] {
+            for value in ["kX7vQp2mZr9w", "http://kX7v:Qp2mZr9w@x9zq.example/v1"] {
+                let mut text = format!("{key}={value}\n");
+                if key != KEY_API_BASE {
+                    text.push_str("BRAINMAKER_API_BASE=https://api.example.test/v1\n");
+                }
+                let error = parse(&text).unwrap().validate().unwrap_err();
+                for shown in [chain(&error), format!("{error:?}")] {
+                    assert!(shown.contains(key), "got {shown}");
+                    holds_no_part_of("kX7vQp2mZr9w", &shown);
+                    holds_no_part_of("x9zq.example", &shown);
+                }
+            }
+        }
     }
 
     #[test]

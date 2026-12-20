@@ -25,7 +25,7 @@ fn order(left: &str, right: &str) -> std::cmp::Ordering {
         let l = left.get(index).copied().unwrap_or(0);
         let r = right.get(index).copied().unwrap_or(0);
         match l.cmp(&r) {
-            std::cmp::Ordering::Equal => continue,
+            std::cmp::Ordering::Equal => {}
             other => return other,
         }
     }

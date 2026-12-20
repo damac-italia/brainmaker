@@ -1,0 +1,611 @@
+== unknown argument
+exit 1
+err error: unknown argument "frobnicate"; run brainmaker --help
+
+== second command
+exit 1
+err error: unknown argument "status"; run brainmaker --help
+
+== option without a value
+exit 1
+err error: --url needs a URL, and "--dir" is another option
+
+== option in place of a path
+exit 1
+err error: --config needs a path, and "-q" is another option. Write a path that starts with a hyphen as ./-q
+
+== option in place of a url
+exit 1
+err error: --url needs a URL, and "-q" is another option
+
+== option twice
+exit 1
+err error: --url is given twice; give it once
+
+== limit out of range
+exit 1
+err error: --limit takes a whole number from 1 to 1000, got "0"
+
+== option without effect
+exit 1
+err error: --force has no effect with status; run brainmaker --help
+
+== settings with uninstall
+exit 1
+err error: --url has no effect with uninstall, which loads no settings
+
+== admin alone
+exit 1
+err error: admin needs pull-outbox, status, syncs, diagnose, or retire; run brainmaker admin --help
+
+== admin with a wrong word
+exit 1
+err error: admin takes pull-outbox, status, syncs, diagnose, or retire, not "frobnicate"; run brainmaker admin --help
+
+== pull-outbox alone
+exit 1
+err error: admin pull-outbox needs the directory to write the notes into
+
+== syncs alone
+exit 1
+err error: admin syncs needs an operator, or --client <CLIENT-ID>, and not both
+
+== diagnose alone
+exit 1
+err error: admin diagnose needs an operator, or --client <CLIENT-ID>, and not both
+
+== retire alone
+exit 1
+err error: admin retire needs an operator, or --client <CLIENT-ID>, and not both
+
+== no configuration
+exit 1
+err error: brainmaker is not provisioned. Put the brainmaker.env file that your administrator sent you next to the binary and run it again, or name it with --config <PATH>.
+
+== url without a scheme
+exit 1
+err error: BRAINMAKER_API_BASE must be a URL that starts with a scheme and names a host
+
+== url without tls
+exit 1
+err error: BRAINMAKER_API_BASE must use TLS. brainmaker sends a credential on every request, and a plain connection would send it in clear text. A plain connection is accepted only for localhost.
+
+== renamed key
+exit 1
+err error: SWETSI_API_BASE is now called BRAINMAKER_API_BASE. Rename the key, or ask your administrator for a new brainmaker.env file.
+
+== half a credential
+exit 1
+err error: the configuration has SWETSI_CLIENT_ID but not SWETSI_JWT_ENDPOINT, SWETSI_CLIENT_SECRET. Supply all three keys, or none of them.
+
+== old token
+exit 1
+err error: SWETSI_TOKEN is no longer read. The server now issues a short-lived token, so the configuration needs SWETSI_JWT_ENDPOINT, SWETSI_CLIENT_ID, SWETSI_CLIENT_SECRET. Ask your administrator for a new brainmaker.env file.
+
+== client id with a colon
+exit 1
+err error: SWETSI_CLIENT_ID holds a colon. HTTP Basic separates the client identifier from the client secret with a colon, so an identifier that holds one cannot be sent.
+
+== client secret that no header can carry
+exit 1
+err error: SWETSI_CLIENT_SECRET holds a character that brainmaker cannot send in a header
+
+== route that is a url
+exit 1
+err error: BRAINMAKER_WHOAMI_PATH must be a route under the base URL, not a whole URL. Put the scheme and the host in BRAINMAKER_API_BASE.
+
+== route that leaves the base
+exit 1
+err error: BRAINMAKER_WHOAMI_PATH holds a ".." segment, which would leave the base URL
+
+== route with a space
+exit 1
+err error: BRAINMAKER_WHOAMI_PATH holds a space or a character we cannot put in a URL
+
+== empty route
+exit 1
+err error: BRAINMAKER_WHOAMI_PATH is empty
+
+== missing file
+exit 1
+err error: --config names <dir>/missing.env, which is not a file
+
+== missing file in the environment
+exit 1
+err error: BRAINMAKER_CONFIG names <dir>/missing.env, which is not a file
+
+== file with a bad line
+exit 1
+err error: cannot parse <dir>/given.env: line 2 is not KEY=VALUE
+
+== file with an empty key
+exit 1
+err error: cannot parse <dir>/given.env: line 1 has an empty key
+
+== file with a bad key
+exit 1
+err error: cannot parse <dir>/given.env: line 1 has an invalid key: a key holds only ASCII letters, digits, '_', and '.'
+
+== file without a line
+exit 1
+err error: cannot parse <dir>/given.env: the provisioning file holds no KEY=VALUE line
+
+== file without the base
+exit 1
+err error: <dir>/given.env is not a usable provisioning file: the provisioning file has no BRAINMAKER_API_BASE line
+
+== file that is not text
+exit 1
+err error: cannot read <dir>/given.env: stream did not contain valid UTF-8
+
+== file that is too large
+exit 1
+err error: <dir>/given.env is 65537 bytes, larger than the limit of 65536 bytes
+
+== file with a bad route
+exit 1
+err error: <dir>/given.env is not a usable provisioning file: BRAINMAKER_OUTBOX_PATH holds a ".." segment, which would leave the base URL
+
+== truncated store
+exit 1
+err error: cannot open <dir>/root/confidential/config.enc: the stored configuration is truncated
+
+== store with another header
+exit 1
+err error: cannot open <dir>/root/confidential/config.enc: the stored configuration does not carry the expected header
+
+== corrupt store
+exit 1
+err error: cannot open <dir>/root/confidential/config.enc: cannot decrypt the stored configuration. It was written by a different build of brainmaker, or on a different machine, or it is damaged. Run brainmaker again with the provisioning file to rewrite it.
+
+== unreachable server
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: io: <refused>
+log command="sync" code="content.failed" cause="unreachable"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: io: <refused>
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="unreachable" hash="a1b2c3d4"
+
+== answer 401
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server rejected the request with HTTP 401; check that SWETSI_CLIENT_ID is configured, and that the client may read this route with the scope sync: no token
+log command="sync" code="content.failed" cause="http" status=401
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server rejected the request with HTTP 401; check that SWETSI_CLIENT_ID is configured, and that the client may read this route with the scope sync: no token
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=401 hash="a1b2c3d4"
+
+== answer 403 as a page
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server rejected the request with HTTP 403; check that SWETSI_CLIENT_ID is configured, and that the client may read this route with the scope sync: <html> <b>Denied</b> </html>
+log command="sync" code="content.failed" cause="http" status=403
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server rejected the request with HTTP 403; check that SWETSI_CLIENT_ID is configured, and that the client may read this route with the scope sync: <html> <b>Denied</b> </html>
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=403 hash="a1b2c3d4"
+
+== answer 404
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server returned HTTP 404 Not Found: no content release is published
+log command="sync" code="content.failed" cause="http" status=404
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 404 Not Found: no content release is published
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=404 hash="a1b2c3d4"
+
+== answer 410 without an order
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server returned HTTP 410: this client is retired
+log command="sync" code="content.failed" cause="http" status=410
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 410: this client is retired
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=410 hash="a1b2c3d4"
+
+== answer 410 without a body
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server returned HTTP 410
+log command="sync" code="content.failed" cause="http" status=410
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 410
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=410 hash="a1b2c3d4"
+
+== answer 410 with an order that no key signed
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server sent a removal order, and this client does not obey it: the removal order: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+log command="sync" code="content.failed" cause="signature" status=410
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server sent a removal order, and this client does not obey it: the removal order: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="signature" status=410 hash="a1b2c3d4"
+
+== answer 410 with a malformed signature
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server sent a removal order, and this client does not obey it: the removal order: the document carries a malformed signature: expected 128 hexadecimal characters, got 2
+log command="sync" code="content.failed" cause="signature" status=410
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server sent a removal order, and this client does not obey it: the removal order: the document carries a malformed signature: expected 128 hexadecimal characters, got 2
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="signature" status=410 hash="a1b2c3d4"
+
+== answer 500
+exit 1
+out Checking the latest content version.
+err error: cannot read <server>/content/latest: the server returned HTTP 500
+log command="sync" code="content.failed" cause="http" status=500
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 500
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="http" status=500 hash="a1b2c3d4"
+
+== answer that is not json
+exit 1
+out Checking the latest content version.
+err error: <server>/content/latest did not return a JSON object: expected ident at line 1 column 2
+log command="sync" code="content.failed" cause="other"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: <server>/content/latest did not return a JSON object: expected ident at line 1 column 2
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
+
+== release without a signature
+exit 1
+out Checking the latest content version.
+err error: <server>/content/latest returned no signed content release. This brainmaker installs only signed content, and the server published an unsigned release. Publish it again with a signature, or ask whoever runs the server to.
+log command="sync" code="content.failed" cause="other"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: <server>/content/latest returned no signed content release. This brainmaker installs only signed content, and the server published an unsigned release. Publish it again with a signature, or ask whoever runs the server to.
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
+
+== release that no key signed
+exit 1
+out Checking the latest content version.
+err error: cannot trust the content release from <server>/content/latest: the content release: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+log command="sync" code="content.failed" cause="signature"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot trust the content release from <server>/content/latest: the content release: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="signature" hash="a1b2c3d4"
+
+== release with a short signature
+exit 1
+out Checking the latest content version.
+err error: cannot trust the content release from <server>/content/latest: the content release: the document carries a malformed signature: expected 128 hexadecimal characters, got 2
+log command="sync" code="content.failed" cause="other"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot trust the content release from <server>/content/latest: the content release: the document carries a malformed signature: expected 128 hexadecimal characters, got 2
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
+
+== release with a signature of other letters
+exit 1
+out Checking the latest content version.
+err error: cannot trust the content release from <server>/content/latest: the content release: the document carries a malformed signature: 'z' is not a hexadecimal character
+log command="sync" code="content.failed" cause="other"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot trust the content release from <server>/content/latest: the content release: the document carries a malformed signature: 'z' is not a hexadecimal character
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
+
+== release check that is too long
+exit 1
+out Checking the latest content version.
+err error: cannot read the response body from <server>/content/latest: the response body is larger than request limit: 1048576
+log command="sync" code="content.failed" cause="unreachable"
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read the response body from <server>/content/latest: the response body is larger than request limit: 1048576
+err notice: the installed content a1b2c3d4 stays in place.
+log command="sync" code="content.unreachable" cause="unreachable" hash="a1b2c3d4"
+
+== unreachable issuer
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: io: <refused>
+log command="sync" code="content.failed" cause="unreachable"
+
+== refused credentials
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint rejected the client credentials with HTTP 401; check SWETSI_CLIENT_ID and SWETSI_CLIENT_SECRET, and check that the client may ask for the scope sync: invalid_client: unknown client
+log command="sync" code="content.failed" cause="credentials" status=401
+
+== refused scope
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint does not grant this client the scope sync
+log command="sync" code="content.failed" cause="scope"
+
+== issuer without the route
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned HTTP 404 Not Found; check SWETSI_JWT_ENDPOINT and SWETSI_TOKEN_PATH
+log command="sync" code="content.failed" cause="http" status=404
+
+== issuer that fails
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned HTTP 503: down
+log command="sync" code="content.failed" cause="http" status=503
+
+== token answer that is not json
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint did not return the expected JSON object: expected ident at line 1 column 2
+log command="sync" code="content.failed" cause="other"
+
+== token answer without a token
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint did not return the expected JSON object: missing field `access_token` at line 1 column 2
+log command="sync" code="content.failed" cause="other"
+
+== empty token
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned an empty access_token
+log command="sync" code="content.failed" cause="other"
+
+== token with a line feed
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned an access_token with a character we cannot send
+log command="sync" code="content.failed" cause="other"
+
+== token that is too long
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned an access_token of 8193 bytes, larger than the limit of 8192 bytes
+log command="sync" code="content.failed" cause="other"
+
+== token of another type
+exit 1
+out Checking the latest content version.
+err error: cannot get an access token from <server>/oauth2/token: the token endpoint returned the token type "mac", and brainmaker sends Bearer
+log command="sync" code="content.failed" cause="other"
+
+== update from an unreachable server
+exit 1
+out Checking the published software version.
+err error: cannot read <server>/software/brainmaker: io: <refused>
+log command="self-update" code="update.failed" cause="unreachable"
+
+== update that is not there
+exit 1
+out Checking the published software version.
+err error: cannot read <server>/software/brainmaker: the server returned HTTP 404 Not Found
+log command="self-update" code="update.failed" cause="http" status=404
+
+== manifest that is not json
+exit 1
+out Checking the published software version.
+err error: <server>/software/brainmaker did not return the expected JSON object {"payload": "...", "signature": "..."}: invalid length 0, expected struct Envelope with 2 elements at line 1 column 2
+log command="self-update" code="update.failed" cause="other"
+
+== manifest that no key signed
+exit 1
+out Checking the published software version.
+err error: cannot trust the software manifest from <server>/software/brainmaker: the software manifest: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+log command="self-update" code="update.failed" cause="signature"
+
+== manifest with a malformed signature
+exit 1
+out Checking the published software version.
+err error: cannot trust the software manifest from <server>/software/brainmaker: the software manifest: the document carries a malformed signature: expected 128 hexadecimal characters, got 2
+log command="self-update" code="update.failed" cause="other"
+
+== status of an unreachable server
+exit 0
+out latest    <unknown>
+out state     cannot check: cannot read <server>/content/latest: io: <refused>
+out published <unknown>
+out update    cannot check: cannot read <server>/software/brainmaker: io: <refused>
+
+== status of a server that no key signs for
+exit 0
+out latest    <unknown>
+out state     cannot check: cannot trust the content release from <server>/content/latest: the content release: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+out published <unknown>
+out update    cannot check: cannot trust the software manifest from <server>/software/brainmaker: the software manifest: it carries no signature from a key this binary trusts. Another key signed it, or something altered it after it was signed.
+
+== note to an unreachable server
+exit 1
+err error: cannot send the note to <server>/outbox/2026-09-30-a.md: io: <refused>; 1 note(s) stay in the outbox
+log command="push" code="push.stopped" cause="unreachable"
+
+== note without the scope
+exit 1
+err error: the issuer does not grant this client the scope outbox:write, so 1 note(s) stay in <dir>/root/outbox
+log command="push" code="push.stopped" cause="scope"
+
+== note refused
+exit 1
+err error: the server refused the token with HTTP 401: no; 1 note(s) stay in the outbox
+log command="push" code="push.stopped" cause="http" status=401
+
+== note to a server that fails
+exit 1
+err error: the server answered HTTP 500; 1 note(s) stay in the outbox
+log command="push" code="push.stopped" cause="http" status=500
+
+== note that breaks a rule of the server
+exit 1
+err error: the server answered HTTP 422: bad note; 1 note(s) stay in the outbox
+log command="push" code="push.stopped" cause="http" status=422
+
+== note while another run sends
+exit 0
+out Another brainmaker run is sending the notes, so this one sent none.
+log command="push" code="push.busy"
+
+== operator that is not there
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 404 Not Found: no such route
+err notice: the installed content a1b2c3d4 stays in place.
+err notice: cannot ask the server for the operator name: cannot read <server>/whoami: the server returned HTTP 404 Not Found
+err notice: the server answered HTTP 503; 1 note(s) stay in the outbox
+err notice: cannot check for a software update: cannot read <server>/software/brainmaker: the server returned HTTP 404 Not Found: no such route
+log command="sync" code="content.unreachable" cause="http" status=404 hash="a1b2c3d4"
+log command="sync" code="operator.failed" cause="http" status=404
+log command="sync" code="push.stopped" cause="http" status=503
+
+== operator that is not json
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 404 Not Found: no such route
+err notice: the installed content a1b2c3d4 stays in place.
+err notice: cannot ask the server for the operator name: <server>/whoami did not return the expected JSON object: expected ident at line 1 column 2
+err notice: the server answered HTTP 503; 1 note(s) stay in the outbox
+err notice: cannot check for a software update: cannot read <server>/software/brainmaker: the server returned HTTP 404 Not Found: no such route
+log command="sync" code="content.unreachable" cause="http" status=404 hash="a1b2c3d4"
+log command="sync" code="operator.failed" cause="other"
+log command="sync" code="push.stopped" cause="http" status=503
+
+== operator with a bad name
+exit 0
+out Checking the latest content version.
+err notice: cannot check the latest content version: cannot read <server>/content/latest: the server returned HTTP 404 Not Found: no such route
+err notice: the installed content a1b2c3d4 stays in place.
+err notice: cannot ask the server for the operator name: the server names the operator "A B", which is not 1 to 32 lowercase letters, digits, and '-'
+err notice: the server answered HTTP 503; 1 note(s) stay in the outbox
+err notice: cannot check for a software update: cannot read <server>/software/brainmaker: the server returned HTTP 404 Not Found: no such route
+log command="sync" code="content.unreachable" cause="http" status=404 hash="a1b2c3d4"
+log command="sync" code="operator.failed" cause="other"
+log command="sync" code="push.stopped" cause="http" status=503
+
+== link without content
+exit 1
+err error: <dir>/root/content does not exist; run brainmaker sync first
+log command="link" code="link.failed" cause="other"
+
+== link with an unknown role
+exit 1
+err error: cannot learn from the issuer which role this credential holds, so link changed nothing: cannot get an access token from <server>/oauth2/token: the token endpoint returned HTTP 500
+log command="link" code="link.failed" cause="http" status=500
+
+== settings that are not json
+exit 1
+err error: <dir>/claude/settings.json is not a JSON object: expected ident at line 1 column 2
+log command="link" code="link.failed" cause="other"
+
+== settings with hooks of another shape
+exit 1
+err error: the "hooks" value in <dir>/claude/settings.json is not an object
+log command="link" code="link.failed" cause="other"
+
+== settings with a list of another shape
+exit 1
+err error: "hooks.SessionStart" in <dir>/claude/settings.json is not a list
+log command="link" code="link.failed" cause="other"
+
+== damaged block
+exit 1
+err error: <dir>/claude/CLAUDE.md holds a damaged brainmaker block: 1 start marker(s) and 0 end marker(s). Remove the lines that hold "brainmaker-link" from the file by hand, then run the command again
+log command="unlink" code="unlink.failed" cause="other"
+
+== briefing that is not text
+exit 1
+err error: cannot read <dir>/claude/CLAUDE.md as text, so it stays as it is: stream did not contain valid UTF-8
+log command="unlink" code="unlink.failed" cause="other"
+
+== uninstall without an answer
+exit 1
+err error: uninstall asks before it removes anything, and stdin is not a terminal; pass --yes to remove without asking
+
+== admin with an unreachable issuer
+exit 1
+err error: cannot get an access token from <server>/oauth2/token: io: <refused>
+
+== admin without the scope
+exit 1
+err error: this credential cannot read the outbox: the issuer does not grant it the scope outbox:read
+
+== fleet refused
+exit 1
+err error: cannot read <server>/admin/clients: the server rejected the request with HTTP 403; check that SWETSI_CLIENT_ID is configured, and that the client may read this route with the scope outbox:read: not an admin
+
+== fleet that is not json
+exit 1
+err error: <server>/admin/clients did not return the expected fleet view: expected ident at line 1 column 2
+
+== busy lock
+exit 1
+err error: another admin command holds <dir>/root/.admin.lock; run this one when it ends
+
+== notes into a missing folder
+exit 1
+err error: <dir>/missing is not a directory; nothing was written. Name the folder that collects the notes.
+
+== notes of another shape
+exit 1
+err error: <server>/admin/outbox?limit=100 did not return the expected notes: invalid type: integer `1`, expected a sequence at line 1 column 10
+
+== syncs of an unknown operator
+exit 1
+err error: the server registers no client to nobody
+
+== syncs of a bad client id
+exit 1
+err error: the client ID "A B" is not 3 to 100 characters of lowercase letters, digits, '.', '_', and '-'
+
+== syncs of a bad operator
+exit 1
+err error: the operator "A B" is not 1 to 32 lowercase letters, digits, and '-'
+
+== syncs that are not there
+exit 1
+err error: cannot read <server>/admin/clients/abc/syncs?limit=50: the server returned HTTP 404 Not Found: no such route
+
+== diagnose of an unknown client
+exit 1
+err error: the server knows no client with the ID xyz
+
+== diagnose of an unknown operator
+exit 1
+err error: the server registers no client to nobody
+
+== diagnose that is not there
+exit 1
+err error: the server has no diagnostics for this client; a server older than the diagnostics route answers 404 too: cannot read <server>/admin/clients/abc/diagnostics?limit=20: the server returned HTTP 404 Not Found: no such route
+
+== retire without a key
+exit 1
+err error: cannot read the removal key <dir>/root/removal-signing.key. Make one with brainmaker-sign keygen, put its public key in REMOVAL_KEYS, and keep the file there, or name another file with --key: <not found>
+
+== retire with a key of other letters
+exit 1
+err error: the removal key <dir>/root/removal-signing.key is not usable: it holds a character that is not hexadecimal
+
+== retire with a key of odd length
+exit 1
+err error: the removal key <dir>/root/removal-signing.key is not usable: it holds an odd number of characters, so it is not hexadecimal
+
+== retire with a key of another kind
+exit 1
+err error: the removal key <dir>/root/removal-signing.key is not a PKCS#8 Ed25519 key: InvalidEncoding

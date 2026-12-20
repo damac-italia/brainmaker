@@ -62,23 +62,110 @@
 //! or a bounded number. A report that fails changes nothing, because the
 //! removal is already done.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::auth;
-use crate::cause::{self, Cause};
+use crate::cause::chain;
 use crate::config::Config;
 use crate::diagnostics;
+use crate::files::FileError;
 use crate::lock;
 use crate::remote;
 use crate::schedule;
-use crate::signature;
+use crate::signature::{self, SignatureError};
 use crate::sync;
-use crate::uninstall::{self, Notes};
+use crate::uninstall::{self, Notes, UninstallError};
+
+/// An order that this client does not obey. The installed content then stays,
+/// as it does when the content check fails for any other reason.
+#[derive(Debug, Error)]
+#[error("the server sent a removal order, and this client does not obey it")]
+pub struct OrderError {
+    #[source]
+    pub reason: OrderReason,
+}
+
+/// Why this client does not obey an order.
+#[derive(Debug, Error)]
+pub enum OrderReason {
+    #[error(transparent)]
+    Signature(SignatureError),
+    #[error("its payload is not usable")]
+    Payload(#[source] serde_json::Error),
+    #[error("it carries an order that this brainmaker does not know")]
+    UnknownOrder,
+    #[error("its time of signing is not a time")]
+    Time,
+    #[error("it names another client")]
+    OtherClient,
+}
+
+/// A removal key that cannot sign an order. No variant holds a part of the
+/// key.
+#[derive(Debug, Error)]
+pub enum SignerError {
+    #[error(
+        "cannot read the removal key {}. Make one with brainmaker-sign keygen, put its \
+         public key in REMOVAL_KEYS, and keep the file there, or name another file with \
+         --key",
+        path.display()
+    )]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("the removal key {} is not usable", path.display())]
+    Hex { path: PathBuf, source: HexError },
+    #[error("the removal key {} is not a PKCS#8 Ed25519 key: {reason}", path.display())]
+    NotAKey {
+        path: PathBuf,
+        reason: ring::error::KeyRejected,
+    },
+    #[error(
+        "the key in {} is not a removal key of this build: its public key, {public_key}, is not \
+         in REMOVAL_KEYS in src/signature.rs. No client of this build obeys an order \
+         that it signs.",
+        path.display()
+    )]
+    NotTrusted { path: PathBuf, public_key: String },
+    #[error("the clock reads a time before 1970")]
+    Clock,
+}
+
+/// A text that is not hexadecimal. It comes from a private key, so the error
+/// names no character of it.
+#[derive(Debug, Error)]
+pub enum HexError {
+    #[error("it holds an odd number of characters, so it is not hexadecimal")]
+    OddLength,
+    #[error("it holds a character that is not hexadecimal")]
+    Character,
+}
+
+/// A removal that this client could not carry out.
+#[derive(Debug, Error)]
+pub enum RemovalError {
+    #[error(
+        "cannot find the home directory, so the removal order cannot be obeyed: the Claude \
+         configuration directory is unknown"
+    )]
+    NoHome,
+    #[error(transparent)]
+    Lock(#[from] FileError),
+    #[error(transparent)]
+    Uninstall(#[from] UninstallError),
+    #[error(
+        "the removal order cannot be obeyed: {} carries no mark of brainmaker, so nothing \
+         was removed",
+        root.display()
+    )]
+    NotRecognised { root: PathBuf },
+}
 
 /// The status of the answer that carries a removal order: `410 Gone`.
 ///
@@ -155,20 +242,21 @@ pub fn envelope_in(body: &str) -> Option<Envelope> {
 /// carries the status 410 for the run log, and a signature that no key
 /// accepts carries the cause `signature`. `admin diagnose` reads the two to
 /// tell the admin that the client received an order and did not obey it.
-pub fn read(config: &Config, envelope: &Envelope) -> Result<Order> {
-    signature::verify_removal(envelope.payload.as_bytes(), &envelope.signature)
-        .map_err(|error| refused(Cause::Signature, &format!("{error:#}")))?;
+pub fn read(config: &Config, envelope: &Envelope) -> Result<Order, OrderError> {
+    checked(config, envelope).map_err(|reason| OrderError { reason })
+}
 
-    let payload: Payload = serde_json::from_str(&envelope.payload)
-        .map_err(|error| refused(Cause::Other, &format!("its payload is not usable: {error}")))?;
+/// The checks of [`read`], in their order.
+fn checked(config: &Config, envelope: &Envelope) -> Result<Order, OrderReason> {
+    signature::verify_removal(envelope.payload.as_bytes(), &envelope.signature)
+        .map_err(OrderReason::Signature)?;
+
+    let payload: Payload = serde_json::from_str(&envelope.payload).map_err(OrderReason::Payload)?;
     if payload.order != REMOVE {
-        return Err(refused(
-            Cause::Other,
-            "it carries an order that this brainmaker does not know",
-        ));
+        return Err(OrderReason::UnknownOrder);
     }
     if !(MIN_TIME..=MAX_TIME).contains(&payload.issued_at) {
-        return Err(refused(Cause::Other, "its time of signing is not a time"));
+        return Err(OrderReason::Time);
     }
     // The server chooses which document it sends. Only the signed client ID
     // says whose order it is.
@@ -176,24 +264,13 @@ pub fn read(config: &Config, envelope: &Envelope) -> Result<Order> {
         .credentials()
         .is_some_and(|credentials| credentials.is_client(&payload.client_id));
     if !ours {
-        return Err(refused(Cause::Other, "it names another client"));
+        return Err(OrderReason::OtherClient);
     }
 
     Ok(Order {
         outbox: payload.outbox,
         issued_at: payload.issued_at,
     })
-}
-
-/// An error for an order that this client does not obey. The installed
-/// content then stays, as it does when the content check fails for any other
-/// reason.
-fn refused(cause: Cause, reason: &str) -> anyhow::Error {
-    cause::failed(
-        cause,
-        Some(GONE),
-        format!("the server sent a removal order, and this client does not obey it: {reason}"),
-    )
 }
 
 /// The removal key of the admin, read from its file and checked against the
@@ -209,45 +286,38 @@ impl Signer {
     /// It fails when this build does not trust the key for removal orders.
     /// No client of this build would obey an order from such a key, and the
     /// admin must learn that before the server retires a client for nothing.
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| {
-            format!(
-                "cannot read the removal key {}. Make one with brainmaker-sign keygen, put its \
-                 public key in REMOVAL_KEYS, and keep the file there, or name another file with \
-                 --key",
-                path.display()
-            )
+    pub fn load(path: &Path) -> Result<Self, SignerError> {
+        let text = std::fs::read_to_string(path).map_err(|source| SignerError::Read {
+            path: path.to_path_buf(),
+            source,
         })?;
-        let bytes = decode_hex(text.trim())
-            .with_context(|| format!("the removal key {} is not usable", path.display()))?;
-        let pair = Ed25519KeyPair::from_pkcs8(&bytes).map_err(|error| {
-            anyhow::anyhow!(
-                "the removal key {} is not a PKCS#8 Ed25519 key: {error}",
-                path.display()
-            )
+        let bytes = decode_hex(text.trim()).map_err(|source| SignerError::Hex {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let pair = Ed25519KeyPair::from_pkcs8(&bytes).map_err(|reason| SignerError::NotAKey {
+            path: path.to_path_buf(),
+            reason,
         })?;
 
         // A probe, signed and checked the way an order is.
         let probe = b"brainmaker removal key probe";
         let signed = hex(pair.sign(probe).as_ref());
         if signature::verify_removal(probe, &signed).is_err() {
-            bail!(
-                "the key in {} is not a removal key of this build: its public key, {}, is not \
-                 in REMOVAL_KEYS in src/signature.rs. No client of this build obeys an order \
-                 that it signs.",
-                path.display(),
-                hex(pair.public_key().as_ref())
-            );
+            return Err(SignerError::NotTrusted {
+                path: path.to_path_buf(),
+                public_key: hex(pair.public_key().as_ref()),
+            });
         }
         Ok(Self { pair })
     }
 
     /// Signs a removal order for the client `client_id`, with the time now as
     /// the time of signing. The caller checks the client ID first.
-    pub fn order(&self, client_id: &str, outbox: Outbox) -> Result<Envelope> {
+    pub fn order(&self, client_id: &str, outbox: Outbox) -> Result<Envelope, SignerError> {
         let issued_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| anyhow::anyhow!("the clock reads a time before 1970"))?
+            .map_err(|_| SignerError::Clock)?
             .as_secs();
         Ok(self.order_at(client_id, outbox, issued_at))
     }
@@ -282,9 +352,9 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Reads hexadecimal of any even length, in either case.
-fn decode_hex(text: &str) -> Result<Vec<u8>> {
+fn decode_hex(text: &str) -> Result<Vec<u8>, HexError> {
     if !text.len().is_multiple_of(2) {
-        bail!("it holds an odd number of characters, so it is not hexadecimal");
+        return Err(HexError::OddLength);
     }
     let mut out = Vec::with_capacity(text.len() / 2);
     for pair in text.as_bytes().chunks(2) {
@@ -294,7 +364,7 @@ fn decode_hex(text: &str) -> Result<Vec<u8>> {
                 b'0'..=b'9' => half - b'0',
                 b'a'..=b'f' => half - b'a' + 10,
                 b'A'..=b'F' => half - b'A' + 10,
-                _ => bail!("it holds a character that is not hexadecimal"),
+                _ => return Err(HexError::Character),
             };
             byte = byte << 4 | value;
         }
@@ -325,13 +395,10 @@ pub enum Done {
 /// A removal that stops part-way is an error, and the server learns of it. On
 /// a Mac the hourly agent then stays, so the next hour tries again. Elsewhere
 /// nothing runs `sync` again once the hook is gone.
-pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done> {
+pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done, RemovalError> {
     let places = diagnostics::places();
     let Some(claude) = places.claude else {
-        bail!(
-            "cannot find the home directory, so the removal order cannot be obeyed: the Claude \
-             configuration directory is unknown"
-        );
+        return Err(RemovalError::NoHome);
     };
 
     // A run that is installing content would put the content back after the
@@ -373,11 +440,9 @@ pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done> 
 
     let removed = removed?;
     if removed.unrecognised {
-        bail!(
-            "the removal order cannot be obeyed: {} carries no mark of brainmaker, so nothing \
-             was removed",
-            config.root().display()
-        );
+        return Err(RemovalError::NotRecognised {
+            root: config.root().to_path_buf(),
+        });
     }
 
     // Last of all, and after the report. On a Mac the hourly agent is the
@@ -392,8 +457,9 @@ pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done> 
             )),
             Ok(false) => {}
             Err(error) => log(&format!(
-                "notice: cannot remove the hourly LaunchAgent {}: {error:#}",
-                agents.plist().display()
+                "notice: cannot remove the hourly LaunchAgent {}: {}",
+                agents.plist().display(),
+                chain(&error)
             )),
         }
     }
@@ -458,6 +524,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::cause::{self, Cause};
     use crate::testutil::{Route, Server, Signer, temp_dir};
 
     const CLIENT_ID: &str = "the-client-id";
@@ -488,7 +555,7 @@ mod tests {
     /// The text and the failure of a refused order.
     fn refusal(config: &Config, envelope: &Envelope) -> (String, cause::Failure) {
         let error = read(config, envelope).unwrap_err();
-        (format!("{error:#}"), cause::of(&error))
+        (chain(&error), cause::of(&error))
     }
 
     #[test]
@@ -921,7 +988,7 @@ mod tests {
             outbox: Outbox::Remove,
             issued_at: 1_791_300_000,
         };
-        let error = format!("{:#}", obey(&config, &order, &quiet).unwrap_err());
+        let error = chain(&obey(&config, &order, &quiet).unwrap_err());
         assert!(error.contains("no mark of brainmaker"), "got {error}");
         assert!(root.join("content").join("post.md").is_file());
 
@@ -991,7 +1058,7 @@ mod tests {
 
         let error = match super::Signer::load(&path) {
             Ok(_) => panic!("loaded a key that no client trusts"),
-            Err(error) => format!("{error:#}"),
+            Err(error) => chain(&error),
         };
         assert!(
             error.contains("not a removal key of this build"),
@@ -1008,7 +1075,7 @@ mod tests {
         let dir = temp_dir("removal-signer-bad");
         let load = |path: &std::path::Path| match super::Signer::load(path) {
             Ok(_) => panic!("loaded {}", path.display()),
-            Err(error) => format!("{error:#}"),
+            Err(error) => chain(&error),
         };
 
         let missing = load(&dir.join("removal-signing.key"));

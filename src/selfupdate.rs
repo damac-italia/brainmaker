@@ -26,13 +26,108 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use thiserror::Error;
 
 use crate::config::{Config, MAX_BINARY_BYTES, MAX_MANIFEST_BYTES};
-use crate::remote;
-use crate::signature;
+use crate::digest::DigestError;
+use crate::files::{FileContext, FileError};
+use crate::link::LinkError;
+use crate::remote::{self, RemoteError};
+use crate::signature::{self, SignatureError};
 use crate::version;
+
+/// A software check or an update that failed.
+#[derive(Debug, Error)]
+pub enum UpdateError {
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(
+        "{url} did not return the expected JSON object \
+         {{\"payload\": \"...\", \"signature\": \"...\"}}"
+    )]
+    Envelope {
+        url: String,
+        source: serde_json::Error,
+    },
+    #[error("cannot trust the software manifest from {url}")]
+    Untrusted { url: String, source: SignatureError },
+    #[error(
+        "{url} carries a signed payload that is not the expected JSON object \
+         {{\"version\": \"...\", \"platforms\": {{...}}}}"
+    )]
+    Manifest {
+        url: String,
+        source: serde_json::Error,
+    },
+    #[error("{url} returned the invalid version string {version:?}")]
+    InvalidVersion { url: String, version: String },
+    #[error(
+        "--force cannot reinstall {version}, \
+         because the manifest has no build for {platform}"
+    )]
+    NoBuildToReinstall { version: String, platform: String },
+    #[error(
+        "version {version} is published, but the manifest has no build for {platform}; \
+         it offers {}",
+        offered.join(", ")
+    )]
+    NoBuild {
+        version: String,
+        platform: String,
+        offered: Vec<String>,
+    },
+    #[error(transparent)]
+    Digest(#[from] DigestError),
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error(
+        "another brainmaker run is replacing the program under {}; \
+         run the command again when it ends",
+        root.display()
+    )]
+    Busy { root: PathBuf },
+    #[error("cannot locate the running executable")]
+    NoExecutable(#[source] std::io::Error),
+    #[error("the executable path has no parent directory")]
+    NoParent,
+    #[error(
+        "cannot write in {}: {error}. Reinstall brainmaker in a directory you own, \
+         or run the update with an account that can write {}",
+        directory.display(),
+        program.display()
+    )]
+    NotWritable {
+        directory: PathBuf,
+        program: PathBuf,
+        /// In the middle of the text, so it is not the source, which prints
+        /// at the end.
+        error: std::io::Error,
+    },
+    #[cfg(unix)]
+    #[error("cannot make {} executable", path.display())]
+    NotExecutable {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error(
+        "cannot run {} --version; the download may be built for another platform",
+        path.display()
+    )]
+    DoesNotRun {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{} --version exited with {status}", path.display())]
+    Exited {
+        path: PathBuf,
+        status: std::process::ExitStatus,
+    },
+    #[error("the manifest says version {expected}, but the download reports {reported:?}")]
+    OtherVersion { expected: String, reported: String },
+    #[error(transparent)]
+    Copy(#[from] LinkError),
+}
 
 /// Version of this binary.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -118,32 +213,29 @@ pub fn platform_key() -> String {
 ///
 /// The signature check runs before the manifest is parsed, so an untrusted
 /// manifest never reaches the version logic or the platform lookup.
-pub fn check(config: &Config) -> Result<Check> {
+pub fn check(config: &Config) -> Result<Check, UpdateError> {
     let url = config.software_url();
     let body = remote::fetch_text(config, &url, MAX_MANIFEST_BYTES)?;
 
-    let envelope: Envelope = serde_json::from_str(&body).with_context(|| {
-        format!(
-            "{url} did not return the expected JSON object \
-             {{\"payload\": \"...\", \"signature\": \"...\"}}"
-        )
-    })?;
+    let envelope: Envelope = match serde_json::from_str(&body) {
+        Ok(envelope) => envelope,
+        Err(source) => return Err(UpdateError::Envelope { url, source }),
+    };
 
-    signature::verify(envelope.payload.as_bytes(), &envelope.signature)
-        .with_context(|| format!("cannot trust the software manifest from {url}"))?;
+    if let Err(source) = signature::verify(envelope.payload.as_bytes(), &envelope.signature) {
+        return Err(UpdateError::Untrusted { url, source });
+    }
 
-    let manifest: Manifest = serde_json::from_str(&envelope.payload).with_context(|| {
-        format!(
-            "{url} carries a signed payload that is not the expected JSON object \
-             {{\"version\": \"...\", \"platforms\": {{...}}}}"
-        )
-    })?;
+    let manifest: Manifest = match serde_json::from_str(&envelope.payload) {
+        Ok(manifest) => manifest,
+        Err(source) => return Err(UpdateError::Manifest { url, source }),
+    };
 
     if !version::validate(&manifest.version) {
-        bail!(
-            "{url} returned the invalid version string {:?}",
-            manifest.version
-        );
+        return Err(UpdateError::InvalidVersion {
+            url,
+            version: manifest.version,
+        });
     }
 
     let platform = platform_key();
@@ -172,7 +264,7 @@ pub fn check(config: &Config) -> Result<Check> {
 
 impl Build {
     /// Rejects a checksum that is not 64 hexadecimal characters.
-    fn checksum(&self) -> Result<String> {
+    fn checksum(&self) -> Result<String, DigestError> {
         crate::digest::checked_sha256(&self.sha256, "the manifest")
     }
 }
@@ -190,24 +282,25 @@ impl Build {
 /// another file, that copy is replaced too. The hook runs the copy, and an
 /// update that reached only the file the user happened to run would leave
 /// every session on the old version.
-pub fn apply(config: &Config, latest: &str, build: &Build, log: &dyn Fn(&str)) -> Result<PathBuf> {
+pub fn apply(
+    config: &Config,
+    latest: &str,
+    build: &Build,
+    log: &dyn Fn(&str),
+) -> Result<PathBuf, UpdateError> {
     let expected_sum = build.checksum()?;
 
     // One update at a time. Two runs would each remove the other's backup.
     let Some(_lock) = crate::lock::acquire(&config.update_lock_file(), UPDATE_LOCK_WAIT)? else {
-        bail!(
-            "another brainmaker run is replacing the program under {}; \
-             run the command again when it ends",
-            config.root().display()
-        );
+        return Err(UpdateError::Busy {
+            root: config.root().to_path_buf(),
+        });
     };
 
     let url = config.binary_url(latest, &platform_key());
 
     let exe = current_exe()?;
-    let directory = exe
-        .parent()
-        .context("the executable path has no parent directory")?;
+    let directory = exe.parent().ok_or(UpdateError::NoParent)?;
 
     // The staged file must sit on the same filesystem as the executable,
     // because the swap is a rename. It also needs the platform's executable
@@ -222,7 +315,7 @@ pub fn apply(config: &Config, latest: &str, build: &Build, log: &dyn Fn(&str)) -
     remove_leftovers(directory);
     check_writable(directory, &exe)?;
 
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<(), UpdateError> {
         log(&format!("Downloading {url}"));
         let bytes = remote::download(config, &url, &staged, MAX_BINARY_BYTES)?;
         log(&format!("Downloaded {bytes} bytes."));
@@ -231,11 +324,13 @@ pub fn apply(config: &Config, latest: &str, build: &Build, log: &dyn Fn(&str)) -
         crate::digest::check_matches(&actual_sum, &expected_sum, "the manifest")?;
         log("The SHA-256 matches the manifest.");
 
+        #[cfg(unix)]
         set_executable(&staged)?;
         verify_runs(&staged, latest)?;
         log(&format!("The new binary reports version {latest}."));
 
-        swap(&exe, &staged, &backup)
+        swap(&exe, &staged, &backup)?;
+        Ok(())
     })();
 
     if result.is_err() {
@@ -272,24 +367,22 @@ pub fn self_update_command() -> String {
 /// The function moves the current binary to `backup` first. A running process
 /// keeps its open image, so this is safe while brainmaker itself runs. If
 /// the second rename fails, the function restores the old binary.
-fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
+fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<(), FileError> {
     let _ = fs::remove_file(backup);
 
-    fs::rename(exe, backup)
-        .with_context(|| format!("cannot move {} to {}", exe.display(), backup.display()))?;
+    fs::rename(exe, backup).between("move", exe, backup)?;
 
     if let Err(error) = fs::rename(staged, exe) {
         let _ = fs::rename(backup, exe);
-        return Err(error)
-            .with_context(|| format!("cannot move {} to {}", staged.display(), exe.display()));
+        return Err(error).between("move", staged, exe);
     }
 
     Ok(())
 }
 
 /// Resolves the path of the running binary, and follows symbolic links.
-fn current_exe() -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("cannot locate the running executable")?;
+fn current_exe() -> Result<PathBuf, UpdateError> {
+    let exe = std::env::current_exe().map_err(UpdateError::NoExecutable)?;
     // Follow a symbolic link, so that the swap replaces the real file rather
     // than the link.
     Ok(fs::canonicalize(&exe).unwrap_or(exe))
@@ -321,30 +414,26 @@ fn remove_leftovers(directory: &Path) {
 }
 
 /// Fails early when we cannot write the executable or its directory.
-fn check_writable(directory: &Path, exe: &Path) -> Result<()> {
+fn check_writable(directory: &Path, exe: &Path) -> Result<(), UpdateError> {
     let probe = directory.join(format!(".brainmaker-probe-{}", std::process::id()));
-    fs::write(&probe, b"").map_err(|error| {
-        anyhow::anyhow!(
-            "cannot write in {}: {error}. Reinstall brainmaker in a directory you own, \
-             or run the update with an account that can write {}",
-            directory.display(),
-            exe.display()
-        )
+    fs::write(&probe, b"").map_err(|error| UpdateError::NotWritable {
+        directory: directory.to_path_buf(),
+        program: exe.to_path_buf(),
+        error,
     })?;
     let _ = fs::remove_file(&probe);
     Ok(())
 }
 
 #[cfg(unix)]
-fn set_executable(path: &Path) -> Result<()> {
+fn set_executable(path: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .with_context(|| format!("cannot make {} executable", path.display()))
-}
-
-#[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
-    Ok(())
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|source| {
+        UpdateError::NotExecutable {
+            path: path.to_path_buf(),
+            source,
+        }
+    })
 }
 
 /// Runs the staged binary with `--version` and checks what it reports.
@@ -354,31 +443,29 @@ fn set_executable(_path: &Path) -> Result<()> {
 /// line is compared, because `0.1.1` is a part of `0.1.10`. The staged file
 /// already passed the checksum, and it is the file we are about to make the
 /// user's binary, so running it adds no new trust.
-fn verify_runs(staged: &Path, expected_version: &str) -> Result<()> {
+fn verify_runs(staged: &Path, expected_version: &str) -> Result<(), UpdateError> {
     let output = std::process::Command::new(staged)
         .arg("--version")
         .output()
-        .with_context(|| {
-            format!(
-                "cannot run {} --version; the download may be built for another platform",
-                staged.display()
-            )
+        .map_err(|source| UpdateError::DoesNotRun {
+            path: staged.to_path_buf(),
+            source,
         })?;
 
     if !output.status.success() {
-        bail!(
-            "{} --version exited with {}",
-            staged.display(),
-            output.status
-        );
+        return Err(UpdateError::Exited {
+            path: staged.to_path_buf(),
+            status: output.status,
+        });
     }
 
     let reported = String::from_utf8_lossy(&output.stdout);
     let reported = reported.trim();
     if !reports_version(reported, expected_version) {
-        bail!(
-            "the manifest says version {expected_version}, but the download reports {reported:?}"
-        );
+        return Err(UpdateError::OtherVersion {
+            expected: expected_version.to_string(),
+            reported: reported.to_string(),
+        });
     }
 
     Ok(())
@@ -396,6 +483,7 @@ fn reports_version(output: &str, expected_version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
     use crate::testutil::{self, Route, Server, Signer};
 
     fn build() -> Build {
@@ -521,7 +609,7 @@ mod tests {
     }
 
     /// Runs `check` against a server that publishes `payload`, signed by `signer`.
-    fn check_against(signer: &Signer, payload: &str) -> Result<Check> {
+    fn check_against(signer: &Signer, payload: &str) -> Result<Check, UpdateError> {
         let server = Server::start(vec![Route::get(
             "/software/brainmaker",
             signer.envelope(payload),
@@ -618,7 +706,7 @@ mod tests {
 
         let error = check_against(&signer, &payload).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("cannot trust the software manifest"),
             "got {text}"
@@ -634,7 +722,7 @@ mod tests {
 
         let error = check_against(&signer, &payload).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("invalid version string"), "got {text}");
     }
 

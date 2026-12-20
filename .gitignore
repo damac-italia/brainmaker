@@ -1,9 +1,5 @@
-/target
+/target/
 .DS_Store
-
-# the backups that docsgen writes before it rewrites a document
-README.bak.md
-docs/*.bak.md
 
 # never commit a provisioning file: it holds the token
 brainmaker.env

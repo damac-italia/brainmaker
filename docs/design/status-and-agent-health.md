@@ -1,7 +1,15 @@
++++
+title = "Design: a machine-readable status, the health of the agent, and a bounded log"
+kind = "reference"
+aliases = ["design", "status-json", "agent-health", "bounded-log", "status-and-agent-health"]
+verified = 2026-12-20
+related = ["../INDEX.md", "scheduled-agent.md", "../architecture.md", "../guide.md", "../man/brainmaker.md", "../security.md"]
++++
+
 # Design: a machine-readable status, the health of the agent, and a bounded log
 
-Status: proposal, with every decision answered on 2026-09-29. This document builds nothing and changes no
-behavior.
+Status: proposal, with every decision answered on 2026-09-29. Nothing described in this document is
+built, and it changes no behavior.
 
 Since version 0.1.6, a LaunchAgent installs signed builds every hour with no person present. Three gaps
 make that agent hard to watch.
@@ -20,9 +28,8 @@ hook reads. A JSON form of `status` fits the product. The open questions are abo
 fields, which names, which exit codes, and which values stay stable. This document decides them in
 writing, so that the build that follows is a plan and not a guess.
 
-The prototype in [`src/schedule.rs`](../../src/schedule.rs) is small. One function, `tail_of`, cuts a log
-text to its tail at the start of a line. Four tests check it. The function carries `cfg(test)`, so no
-command changes.
+The prototype in `schedule` is small. One function, `tail_of`, cuts a log text to its tail at the
+start of a line. Four tests check it. The function carries `cfg(test)`, so no command changes.
 
 ## How to read the answers
 
@@ -33,8 +40,7 @@ an identifier such as V-1. It also says how to verify it. The section
 
 The sources:
 
-- The code of this repository at commit `26debea`. The document names a function and a file. It gives a
-  line number only where the line number is the point.
+- The code of this repository at commit `26debea`. The document names a function and a file.
 - The manual pages `launchctl(1)` and `launchd.plist(5)` on macOS 27.0 (`man launchctl`). The
   `launchctl(1)` page is dated 1 October 2014. The copy on the Apple archive site answered HTTP status
   404, so this document gives no URL for it.
@@ -64,7 +70,7 @@ Six rules bind every decision below.
 |---|---|---|
 | 1 | No credential and no token in any output | `status` prints the lengths of the credentials, never the values. The JSON holds neither |
 | 2 | An endpoint is confidential toward the public, and not toward the user of the machine | A JSON document travels more easily than text. Section "The two URLs" decides the case |
-| 3 | Only `src/main.rs` prints | Other modules return values, and `main` prints them |
+| 3 | Only `src/main.rs` and the files below `src/commands/` print to standard output | Every other module returns values, and a command prints them |
 | 4 | No new dependency | `serde` and `serde_json` are already in `Cargo.toml` |
 | 5 | `status` changes nothing on disk | A probe opens a file for reading and never creates one. See the note below |
 | 6 | The documents use Simplified Technical English | This document too |
@@ -282,11 +288,11 @@ leaves out `api_base` and then prints such a reason still discloses the base URL
 same property (Agent health, point 4).
 
 The default leaves the URLs out for one reason. Rule 2 does not say that the endpoint is a secret from the
-user of the machine: [SECURITY.md](../SECURITY.md) says that every employee who receives the distribution
-can recover it. Rule 2 says that the endpoint does not spread. A JSON document spreads more easily than
-text: a script sends it to a ticket, a dashboard, or a chat with one command. SECURITY.md already asks a
-person to paste parts of `status` into a report. A default without the URLs keeps the common case safe. The
-flag serves the person who wants them.
+user of the machine: [security.md](../security.md) says that every employee who receives the
+distribution can recover it. Rule 2 says that the endpoint does not spread. A JSON document spreads
+more easily than text: a script sends it to a ticket, a dashboard, or a chat with one command.
+security.md already asks a person to paste parts of `status` into a report. A default without the URLs
+keeps the common case safe. The flag serves the person who wants them.
 
 The rule for the documents: **`--endpoints` adds only values that `status` prints today. It adds nothing
 new. Without it, the JSON holds fewer of those values than the text does.** The text output does not change.
@@ -678,8 +684,8 @@ a silent check has no answer.
 ### 2. The risk of a change
 
 The LaunchAgent, the `SessionStart` hook, and the workflows of this repository never pass
-`self-update --check`. A search of `src/link.rs`, `src/schedule.rs`, `.github/workflows`, and `scripts`
-found no `self-update --check`. So a change of the exit status of `--check` does not touch them.
+`self-update --check`. A search of `src/link.rs`, `src/link/`, `src/schedule.rs`, `.github/workflows`, and
+`tools` found no `self-update --check`. So a change of the exit status of `--check` does not touch them.
 
 A person's script can pass the flag. With (a), a script that runs
 `brainmaker self-update --check && next-step` skips `next-step` when an update exists. A script with
@@ -705,25 +711,26 @@ already answers the question.
 
 ### 4. If the maintainer chooses (a)
 
-The build changes these places. The list comes from a search of `src/cli.rs`, `docs/API.md`, and
-`README.md` for `EXIT CODES`, `exit code`, `exits 0`, and `exits 1`, at the base commit. It adds a second
-search for `--check`, and one table that the first search misses.
+The build changes these places. The list comes from a search of `cli`, `man/brainmaker.md`, and
+`README.md` for `EXIT CODES`, `exit code`, `exits 0`, and `exits 1`, at the base commit. It adds a
+second search for `--check`, and one table that the first search misses.
 
 | Place | Change |
 |---|---|
-| `src/cli.rs`, line 84, the block `EXIT CODES` | Add the row for the new code |
-| `src/cli.rs`, line 37, the option `--check` | Say that the exit code differs |
-| `docs/API.md`, lines 65 to 70, the table "Exit codes" | Add the row. The first search misses this table, because its heading is `Exit codes` |
-| `docs/API.md`, line 31, the option row `--check` | Say that the exit code differs |
-| `README.md`, line 318, the option row `--check` | The same |
-| `docs/FLOW.md`, line 253 | Add the exit code to the sentence about `--check` |
-| `docs/API.md`, lines 72 to 83, and `README.md`, lines 58 and 157 to 159 | No change. They describe `sync`, the hook, and `uninstall` |
-| `docs/API.md`, lines 396 and 431 | No change. They describe `scripts/make-manifest.sh` and `brainmaker-sign` |
+| `HELP` in `cli`, the block `EXIT CODES` | Add the row for the new code |
+| `parse_option` in `cli`, the option `--check` | Say that the exit code differs |
+| `man/brainmaker.md`, the `EXIT STATUS` table | Add the row. The first search misses this table, because its heading is `EXIT STATUS` |
+| `man/brainmaker.md`, the option row `--check` | Say that the exit code differs |
+| `guide.md`, the `--check` description | The same |
+| `flow.md` | Add the exit code to the sentence about `--check` |
+| `guide.md`, `man/brainmaker.md`, and `README.md` | No change. They describe `sync`, the hook, and `uninstall` |
+| `releasing.md` and `man/brainmaker-sign.md` | No change. They describe `tools/make-manifest` and `brainmaker-sign` |
 
-`run()` returns `Result<()>` today, and `main()` maps `Ok` to `ExitCode::SUCCESS` and `Err` to
-`ExitCode::FAILURE`. The build changes `run()` to return `Result<ExitCode>`. Every command returns
-`Ok(ExitCode::SUCCESS)` as today. `self_update` returns the new code in the `Newer` branch when
-`args.check_only` is true. `main()` returns the `ExitCode` that `run()` gives. A small pure function,
+`main::run` returns `Result<(), CommandError>` today, and `main::execute` turns the error into text.
+`main()` maps `Ok` to `ExitCode::SUCCESS` and `Err` to `ExitCode::FAILURE`. The build changes `run` and
+`execute` to return an `ExitCode` in `Ok`. Every command gives `ExitCode::SUCCESS` as today.
+`commands::self_update::self_update` returns the new code in the `Newer` branch when the arguments hold
+`Flag::Check`. `main()` returns the `ExitCode` that `execute` gives. A small pure function,
 `check_exit(&Check, check_only)`, holds the decision, so a test can call it without a network.
 
 ## Log size
@@ -815,9 +822,9 @@ The build adds `cut_log`. It works in six steps.
 5. Set the length to 0, and write the tail from the start.
 6. On any error, stop and leave the file as it is. `sync` goes on.
 
-`main.rs` calls it before `sync::sync`. It runs for every `sync`, including the run of the hook, where no
-agent holds the file. The check costs one `stat`. A line that another writer appends between the two parts
-of step 5 can be lost. The design accepts that loss.
+`commands::sync::sync_command` calls it before `sync::sync`. It runs for every `sync`, including the run
+of the hook, where no agent holds the file. The check costs one `stat`. A line that
+another writer appends between the two parts of step 5 can be lost. The design accepts that loss.
 
 **Decision for the maintainer (D-9).** Option (b) with the cap of 1 MiB and the target of 256 KiB.
 
@@ -857,10 +864,10 @@ that plan lands.
    Add both to `check_options` (`--json` and `--endpoints` apply to `status`). Refuse `--endpoints` without
    `--json`. Add both to the help text. Proof: `parses_the_json_flags`, `refuses_json_with_another_command`,
    `refuses_endpoints_without_json`. The test `the_help_text_names_no_endpoint` still passes.
-2. **One snapshot, two printers.** In `src/main.rs`, make `status` collect one `Snapshot` and print it as
-   text or as JSON. A new module can hold the type, but only `main` prints (rule 3). The text rows stay as
-   they are. With `--json`, `run` builds a `log` that prints to standard error. This step holds only the
-   facts of today. Proof:
+2. **One snapshot, two printers.** In `src/commands/status.rs`, make `status` collect one `Snapshot` and
+   print it as text or as JSON. A new module can hold the type, but only the command prints (rule 3).
+   The text rows stay as they are. With `--json`, `run` builds a `log` that prints to standard
+   error. This step holds only the facts of today. Proof:
    - `the_text_rows_stay_as_they_are`: a golden test on a fixture.
    - `the_json_matches_the_contract`: the example of this document, parsed and compared with a fixture.
    - `the_json_holds_no_placeholder_text`: no `<none>` and no `<unknown>`.
@@ -869,14 +876,14 @@ that plan lands.
      (`CARGO_BIN_EXE_brainmaker`) with `--dir <temp>` and a `--url` for a loopback address, port 1, where
      no server listens. It checks that standard output is one line of JSON that holds no part of that URL.
 3. **The agent rows for macOS.** In `src/schedule.rs`, add the function that returns the files and their
-   text, and `health`. Add `program_prefix` to `src/link.rs`. Read the log by its file time and its last
-   line. Ask `launchctl print` for its exit status. Proof: `reads_a_current_definition`,
+   text, and `health`. Add `program_prefix` to `src/link/program.rs`. Read the log by its file time and
+   its last line. Ask `launchctl print` for its exit status. Proof: `reads_a_current_definition`,
    `reads_a_stale_definition`, `reads_a_missing_definition`, `status_reads_what_link_writes`,
    `the_last_line_decides_the_error_flag`, `the_log_time_is_the_file_time`, and
    `a_missing_log_gives_no_last_run`. A macOS-only test, `launchctl_print_fails_for_an_absent_label`, runs
    the verb with a label that does not exist.
 4. **The log cut.** In `src/schedule.rs`, remove `cfg(test)` from `tail_of`, and add `cut_log`. In
-   `src/main.rs`, call it before `sync::sync`. Proof: the four prototype tests, and
+   `src/commands/sync.rs`, call it before `sync::sync`. Proof: the four prototype tests, and
    `cuts_a_log_past_the_cap_in_place`, `leaves_a_log_under_the_cap_alone`, and `creates_no_log`.
 5. **The fields of plans 003, 009, and 013.** Add each one when its plan is in the tree. The fields go into
    the snapshot, and the rows go into the text.
@@ -889,20 +896,20 @@ that plan lands.
 6. **The script.** After the maintainer answers D-5 and D-6, change `render` in `src/schedule.rs` once, for
    every reason together. Say in the notes of the release that each machine reads `stale` until `link`
    runs. Proof: update the tests that pin the script text.
-7. **An exit code.** Only when the maintainer chooses (a) in D-8. Change `src/main.rs`, `src/cli.rs`, and
-   the documents that section "Exit codes" lists. Proof: `check_exit_gives_the_new_code_for_a_newer_build`
-   and `check_exit_gives_success_for_the_others`.
+7. **An exit code.** Only when the maintainer chooses (a) in D-8. Change `src/main.rs`,
+   `src/commands/self_update.rs`, `src/cli.rs`, and the documents that section "Exit codes" lists. Proof:
+   `check_exit_gives_the_new_code_for_a_newer_build` and `check_exit_gives_success_for_the_others`.
 
 **The documents.** Each step changes the documents that it touches, in the same commit as the code:
 
-- README.md and `docs/FLOW.md`.
-- `docs/API.md`: the option table, the `status` table, and the contract of the JSON.
-- `docs/ARCHITECTURE.md`.
-- `docs/SECURITY.md`: the rule of the JSON, and the log cut.
-- `docs/.docsgen.json`: run the docsgen skill, as the earlier builds did, so that the manifest follows the
-  sources.
+- `README.md` and `flow.md`.
+- `man/brainmaker.md`: the option table, the `status` table, and the contract of the JSON.
+- `architecture.md`.
+- `security.md`: the rule of the JSON, and the log cut.
+- Update the `verified` date of each changed document, and run `tools/check-docs` (or `arch check`)
+  until it passes.
 
-No test proves a document. The docsgen run is the check.
+No test proves a document. `tools/check-docs` (or `arch check`) is the check.
 
 ## Open questions for the maintainer
 
