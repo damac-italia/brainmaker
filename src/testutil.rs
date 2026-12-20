@@ -307,7 +307,7 @@ impl Server {
         let thread = {
             let requests = Arc::clone(&requests);
             let stop = Arc::clone(&stop);
-            std::thread::spawn(move || serve(listener, &routes, &requests, &stop))
+            std::thread::spawn(move || serve(&listener, &routes, &requests, &stop))
         };
 
         Self {
@@ -355,7 +355,7 @@ impl Drop for Server {
 
 /// Accepts connections and answers each one, until `stop` is set.
 fn serve(
-    listener: TcpListener,
+    listener: &TcpListener,
     routes: &[Route],
     requests: &Mutex<Vec<Received>>,
     stop: &AtomicBool,
@@ -380,6 +380,8 @@ fn answer(
     served: &mut [usize],
     requests: &Mutex<Vec<Received>>,
 ) {
+    use std::fmt::Write as _;
+
     // A client that connects and says nothing must not hold the server.
     let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
 
@@ -402,14 +404,16 @@ fn answer(
     };
     let status = reply.status;
     let reason = if status == 200 { "OK" } else { "Error" };
-    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    let mut head = String::new();
+    let _ = write!(head, "HTTP/1.1 {status} {reason}\r\n");
     for (name, value) in &reply.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = writeln!(head, "{name}: {value}\r");
     }
-    head.push_str(&format!(
+    let _ = write!(
+        head,
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.body.len()
-    ));
+    );
     let mut reply_bytes = head.into_bytes();
     reply_bytes.extend_from_slice(&reply.body);
     let reply = reply_bytes;

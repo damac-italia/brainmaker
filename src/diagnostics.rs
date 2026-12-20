@@ -74,7 +74,7 @@ pub const SCHEMA: u32 = 1;
 
 /// Shortest time between two reports of one machine. A report that failed
 /// counts too, so a server that does not answer is asked no more often.
-pub const REPORT_INTERVAL: Duration = Duration::from_secs(30 * 60);
+pub const REPORT_INTERVAL: Duration = Duration::from_mins(30);
 
 /// The wait before the next report once a `link` or an `unlink` worked.
 ///
@@ -279,8 +279,7 @@ fn bounded(count: usize) -> u64 {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 // ------------------------------------------------------------ the events ---
@@ -383,8 +382,7 @@ fn new_id() -> String {
     if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
         bytes = (nanos ^ (u64::from(std::process::id()) << 40)).to_be_bytes();
     }
     let mut id = String::with_capacity(16);
@@ -752,8 +750,14 @@ pub fn state(config: &Config) -> State {
         outbox: Outbox {
             waiting: bounded(counts.waiting),
             rejected: bounded(counts.rejected),
-            sent: bounded(outbox::sent_count(config, MAX_COUNT as usize)),
-            ignored: bounded(outbox::ignored_count(config, MAX_COUNT as usize)),
+            sent: bounded(outbox::sent_count(
+                config,
+                usize::try_from(MAX_COUNT).unwrap_or(usize::MAX),
+            )),
+            ignored: bounded(outbox::ignored_count(
+                config,
+                usize::try_from(MAX_COUNT).unwrap_or(usize::MAX),
+            )),
             last_push_at_unix: pushed
                 .map(|push| push.last_push_at_unix)
                 .filter(|at| is_time(*at)),
@@ -956,16 +960,16 @@ mod tests {
         write_record(config, &record).unwrap();
     }
 
-    fn up_to_date(hash: &str) -> Result<sync::Outcome> {
-        Ok(sync::Outcome::UpToDate {
+    fn up_to_date(hash: &str) -> sync::Outcome {
+        sync::Outcome::UpToDate {
             hash: hash.to_string(),
-        })
+        }
     }
 
     /// Saves one run of `sync` whose content step found `hash` up to date.
     fn save_a_sync(config: &Config, hash: &str) {
         let mut run = Run::new(Command::Sync);
-        run.content(&up_to_date(hash));
+        run.content(&Ok(up_to_date(hash)));
         run.save(config);
     }
 
@@ -975,7 +979,7 @@ mod tests {
         let path = config.outbox_dir().join(name);
         fs::write(&path, body).unwrap();
         let file = File::options().write(true).open(&path).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(120))
+        file.set_modified(SystemTime::now() - Duration::from_mins(2))
             .unwrap();
     }
 
@@ -989,7 +993,7 @@ mod tests {
         };
         for (result, code, hash, cause, status) in [
             (
-                up_to_date("a377aa94"),
+                Ok(up_to_date("a377aa94")),
                 "content.up_to_date",
                 Some("a377aa94"),
                 None,
@@ -1239,7 +1243,7 @@ mod tests {
         save_a_sync(&config, "a377aa94");
         let line = fs::read_to_string(&path).unwrap();
         // One line under the size: nothing is cut.
-        let lines = (MAX_LOG_BYTES as usize / line.len()) - 1;
+        let lines = (usize::try_from(MAX_LOG_BYTES).unwrap_or(usize::MAX) / line.len()) - 1;
         fs::write(&path, line.repeat(lines)).unwrap();
         save_a_sync(&config, "a377aa94");
         assert_eq!(read_log(&path).len(), lines + 1);
@@ -1247,7 +1251,7 @@ mod tests {
         // The line that passes the size cuts the log.
         save_a_sync(&config, "b488bb05");
 
-        let size = fs::metadata(&path).unwrap().len() as usize;
+        let size = usize::try_from(fs::metadata(&path).unwrap().len()).unwrap_or(usize::MAX);
         assert!(size <= KEPT_LOG_BYTES, "the log holds {size} bytes");
         assert!(size > KEPT_LOG_BYTES - 2 * line.len());
         let text = fs::read_to_string(&path).unwrap();
@@ -1286,44 +1290,12 @@ mod tests {
 
     // ------------------------------------------------------- the state ---
 
-    #[test]
-    fn the_state_is_read_from_the_files_of_this_machine() {
-        let dir = temp_dir("diagnostics-state");
-        let config = Config::for_test(&dir.join("root"), "http://127.0.0.1:9");
-        fs::create_dir_all(config.root()).unwrap();
-
-        // Nothing is installed, and no place outside the root is known.
-        let empty = state(&config);
-        assert_eq!(
-            empty.software.version.as_deref(),
-            Some(selfupdate::CURRENT_VERSION)
-        );
-        assert_eq!(
-            empty.content,
-            Content {
-                installed_hash: None,
-                installed_at_unix: None,
-                present: false
-            }
-        );
-        assert_eq!(empty.link.hook, Presence::Unknown);
-        assert_eq!(empty.link.agent, Agent::None);
-        assert_eq!(
-            empty.outbox,
-            Outbox {
-                waiting: 0,
-                rejected: 0,
-                sent: 0,
-                ignored: 0,
-                last_push_at_unix: None,
-                last_push_notes: None,
-                operator: false
-            }
-        );
-
+    /// Writes the files that `state` reads, and points this thread at their
+    /// Claude directory.
+    fn populate_the_state_files(config: &Config, dir: &Path) -> Agents {
         state::write(&config.state_file(), &state::State::new("a377aa94")).unwrap();
         fs::create_dir_all(config.content_dir()).unwrap();
-        settled_note(&config, "2026-09-30-a.md", NOTE);
+        settled_note(config, "2026-09-30-a.md", NOTE);
         for (folder, name) in [
             (config.rejected_dir(), "2026-09-29-b.md"),
             (config.rejected_dir(), "2026-09-29-c.md"),
@@ -1360,6 +1332,45 @@ mod tests {
         .unwrap();
         let agents = Agents::unloaded(&dir.join("agents"));
         look_in_this_test(&claude, Some(agents.clone()));
+        agents
+    }
+
+    #[test]
+    fn the_state_is_read_from_the_files_of_this_machine() {
+        let dir = temp_dir("diagnostics-state");
+        let config = Config::for_test(&dir.join("root"), "http://127.0.0.1:9");
+        fs::create_dir_all(config.root()).unwrap();
+
+        // Nothing is installed, and no place outside the root is known.
+        let empty = state(&config);
+        assert_eq!(
+            empty.software.version.as_deref(),
+            Some(selfupdate::CURRENT_VERSION)
+        );
+        assert_eq!(
+            empty.content,
+            Content {
+                installed_hash: None,
+                installed_at_unix: None,
+                present: false
+            }
+        );
+        assert_eq!(empty.link.hook, Presence::Unknown);
+        assert_eq!(empty.link.agent, Agent::None);
+        assert_eq!(
+            empty.outbox,
+            Outbox {
+                waiting: 0,
+                rejected: 0,
+                sent: 0,
+                ignored: 0,
+                last_push_at_unix: None,
+                last_push_notes: None,
+                operator: false
+            }
+        );
+
+        let agents = populate_the_state_files(&config, &dir);
 
         let read = state(&config);
 
@@ -1647,7 +1658,7 @@ mod tests {
         let (dir, config) = config_for(&server, "diagnostics-backlog");
         let mut run = Run::new(Command::Sync);
         for _ in 0..MAX_EVENTS_PER_REPORT + 3 {
-            run.content(&up_to_date("a377aa94"));
+            run.content(&Ok(up_to_date("a377aa94")));
         }
         run.save(&config);
 
