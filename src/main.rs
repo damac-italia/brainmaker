@@ -45,11 +45,12 @@ mod url;
 mod version;
 
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 
-use cli::{Action, Args, Command};
+use cli::{Action, Args, Command, Flag};
 use config::{Config, Layout};
 
 fn main() -> ExitCode {
@@ -87,10 +88,10 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<()> {
-    let quiet = args.quiet;
+    let quiet = args.has(Flag::Quiet);
     // With --json, standard output holds the document and nothing else, so
     // every other line goes to standard error.
-    let json = args.json;
+    let json = args.has(Flag::Json);
     let log = move |message: &str| {
         if quiet {
         } else if json {
@@ -110,12 +111,15 @@ fn run(args: &Args) -> Result<()> {
         root: args.dir.clone(),
         base_url: args.url.clone(),
         config: args.config.clone(),
-        keep_config: args.keep_config,
+        keep_config: args.has(Flag::KeepConfig),
     };
     let config = Config::load(&options, &log)?;
 
     match args.command {
-        Command::Status => status(&config),
+        Command::Status => {
+            status(&config);
+            Ok(())
+        }
         Command::Link => {
             let claude = match args.claude_dir.clone() {
                 Some(path) => path,
@@ -123,7 +127,7 @@ fn run(args: &Args) -> Result<()> {
             };
             let agents = agents(args)?;
             let linked = link::link(&config, &claude, agents.as_ref(), &log);
-            record(&config, Recorded::LINK, &linked);
+            record(&config, &Recorded::LINK, &linked);
             linked?;
             Ok(())
         }
@@ -134,7 +138,7 @@ fn run(args: &Args) -> Result<()> {
             };
             let agents = agents(args)?;
             let unlinked = link::unlink(&config, &claude, agents.as_ref(), &log);
-            record(&config, Recorded::UNLINK, &unlinked);
+            record(&config, &Recorded::UNLINK, &unlinked);
             unlinked?;
             Ok(())
         }
@@ -192,7 +196,7 @@ fn admin_pull_outbox(config: &Config, args: &Args, log: &dyn Fn(&str)) -> Result
 /// `admin status`, as lines or, with `--json`, as the admin's brief.
 fn admin_status(config: &Config, args: &Args) -> Result<()> {
     let state = admin::team_state(&admin::fleet(config)?);
-    if args.json {
+    if args.has(Flag::Json) {
         println!("{}", serde_json::to_string_pretty(&state)?);
     } else {
         for line in admin::status_lines(&state) {
@@ -211,7 +215,7 @@ fn admin_syncs(config: &Config, args: &Args) -> Result<()> {
     };
     let limit = args.limit.unwrap_or(cli::DEFAULT_SYNCS_LIMIT);
     let rows = admin::syncs(config, &selector, limit)?;
-    if args.json {
+    if args.has(Flag::Json) {
         println!("{}", serde_json::to_string_pretty(&rows)?);
     } else if rows.is_empty() {
         println!("The server logs no sync for it.");
@@ -232,7 +236,7 @@ fn admin_diagnose(config: &Config, args: &Args) -> Result<()> {
     };
     let limit = args.limit.unwrap_or(cli::DEFAULT_DIAGNOSE_LIMIT);
     let diagnoses = admin::diagnose(config, &selector, limit)?;
-    if args.json {
+    if args.has(Flag::Json) {
         println!("{}", serde_json::to_string_pretty(&diagnoses)?);
         return Ok(());
     }
@@ -275,12 +279,13 @@ fn admin_retire(config: &Config, args: &Args, log: &dyn Fn(&str)) -> Result<()> 
         .clone()
         .unwrap_or_else(|| config.removal_key_file());
     let signer = removal::Signer::load(&key)?;
-    let outbox = match args.remove_outbox {
-        true => removal::Outbox::Remove,
-        false => removal::Outbox::Keep,
+    let outbox = if args.has(Flag::RemoveOutbox) {
+        removal::Outbox::Remove
+    } else {
+        removal::Outbox::Keep
     };
 
-    if !args.yes {
+    if !args.has(Flag::Yes) {
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
             bail!(
@@ -323,19 +328,19 @@ fn admin_retire(config: &Config, args: &Args, log: &dyn Fn(&str)) -> Result<()> 
 /// removes itself, and no later step has anything left to work on.
 fn sync_command(config: &Config, args: &Args, log: &dyn Fn(&str)) -> Result<()> {
     let mut run = diagnostics::Run::new(diagnostics::Command::Sync);
-    let result = sync::sync(config, args.force, log);
+    let result = sync::sync(config, args.has(Flag::Force), log);
     if let Ok(sync::Outcome::Removal(order)) = &result {
         return remove_on_order(config, order, log);
     }
     if let Ok(outcome) = &result {
-        report(config, outcome, args.quiet);
+        report(config, outcome, args.has(Flag::Quiet));
     }
     run.content(&result);
-    outbox_steps(config, args.quiet, log, &mut run);
+    outbox_steps(config, args.has(Flag::Quiet), log, &mut run);
     diagnostics_step(config, run, log);
     result?;
-    if !args.no_update_check {
-        report_software_check(config, args.quiet);
+    if !args.has(Flag::NoUpdateCheck) {
+        report_software_check(config, args.has(Flag::Quiet));
     }
     Ok(())
 }
@@ -462,7 +467,7 @@ impl Recorded {
 ///
 /// A command that worked changed what the report says of this machine, so the
 /// next report is due 90 seconds later, whatever the interval says.
-fn record<T>(config: &Config, lines: Recorded, result: &Result<T>) {
+fn record<T>(config: &Config, lines: &Recorded, result: &Result<T>) {
     let mut run = diagnostics::Run::new(lines.command);
     match result {
         Ok(_) => {
@@ -506,15 +511,24 @@ fn push(config: &Config, log: &dyn Fn(&str)) -> Result<()> {
     Ok(())
 }
 
-/// Where this run writes or removes the LaunchAgent, if anywhere.
+/// Where this run writes or removes the `LaunchAgent`, if anywhere.
 fn agents(args: &Args) -> Result<Option<schedule::Agents>> {
     schedule::Agents::resolve(args.agent_dir.as_deref(), args.claude_dir.is_some())
 }
 
-fn status(config: &Config) -> Result<()> {
+/// Prints where brainmaker lives, what content it holds, and what it can reach.
+fn status(config: &Config) {
     let installed = state::read(&config.state_file());
     let content_dir = config.content_dir();
 
+    print_installation(config, installed.as_ref(), &content_dir);
+    print_latest_content(config, installed.as_ref(), &content_dir);
+    print_software_update(config);
+    print_outbox_state(config);
+}
+
+/// Prints the paths, settings, and installed content that `status` shows.
+fn print_installation(config: &Config, installed: Option<&state::State>, content_dir: &Path) {
     println!("root      {}", config.root().display());
     println!("content   {}", content_dir.display());
     println!("store     {}", config.store_path().display());
@@ -551,18 +565,18 @@ fn status(config: &Config) -> Result<()> {
     );
     println!(
         "installed {}",
-        installed
-            .as_ref()
-            .map(|s| s.hash.as_str())
-            .unwrap_or("<none>")
+        installed.map_or("<none>", |state| state.hash.as_str())
     );
     println!(
         "present   {}",
         if content_dir.is_dir() { "yes" } else { "no" }
     );
+}
 
+/// Prints the latest content hash and state that `status` shows.
+fn print_latest_content(config: &Config, installed: Option<&state::State>, content_dir: &Path) {
     // `status` changes nothing, so an unreachable server is a value here, not
-    // an exit. The software rows below take the same view.
+    // an exit. The software rows take the same view.
     match remote::latest_release(config, &outbox::report_headers(config)) {
         // `status` changes nothing, so it only says that the order waits.
         Ok(remote::Latest::Removal(_)) => {
@@ -577,7 +591,7 @@ fn status(config: &Config) -> Result<()> {
             println!("latest    {latest}");
             println!(
                 "state     {}",
-                match installed.as_ref() {
+                match installed {
                     Some(s) if s.hash == latest && content_dir.is_dir() => "up to date",
                     Some(_) => "stale",
                     None => "not installed",
@@ -589,7 +603,10 @@ fn status(config: &Config) -> Result<()> {
             println!("state     cannot check: {error:#}");
         }
     }
+}
 
+/// Prints the published software version and update row that `status` shows.
+fn print_software_update(config: &Config) {
     println!("software  {}", selfupdate::CURRENT_VERSION);
     println!("platform  {}", selfupdate::platform_key());
     match selfupdate::check(config) {
@@ -618,7 +635,10 @@ fn status(config: &Config) -> Result<()> {
             println!("update    cannot check: {error:#}");
         }
     }
+}
 
+/// Prints the operator, outbox, push, and report rows from the files.
+fn print_outbox_state(config: &Config) {
     // From the files alone: the operator that the last sync wrote, and the
     // notes on this machine.
     println!(
@@ -632,27 +652,24 @@ fn status(config: &Config) -> Result<()> {
     );
     println!(
         "pushed    {}",
-        outbox::read_push_state(config)
-            .map(|state| age(state.last_push_at_unix))
-            .unwrap_or_else(|| "<none>".to_string())
+        outbox::read_push_state(config).map_or_else(
+            || "<none>".to_string(),
+            |state| age(state.last_push_at_unix)
+        )
     );
     println!(
         "reported  {}",
         diagnostics::read_record(config)
             .and_then(|record| record.last_report_at_unix)
-            .map(age)
-            .unwrap_or_else(|| "<none>".to_string())
+            .map_or_else(|| "<none>".to_string(), age)
     );
-
-    Ok(())
 }
 
 /// The age of a moment, in the largest whole unit: `2 days ago`.
 fn age(at_unix: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     age_between(at_unix, now)
 }
 
@@ -683,7 +700,7 @@ fn uninstall(args: &Args, log: &dyn Fn(&str)) -> Result<()> {
     };
     let agents = agents(args)?;
 
-    if !args.yes {
+    if !args.has(Flag::Yes) {
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
             bail!(
@@ -739,13 +756,13 @@ fn self_update(
             log(&format!(
                 "brainmaker {version} is the newest published build."
             ));
-            if !args.force || args.check_only {
+            if !args.has(Flag::Force) || args.has(Flag::Check) {
                 run.did_for(Code::UpdateCurrent, &version);
             }
-            if !args.force {
+            if !args.has(Flag::Force) {
                 return Ok(());
             }
-            if args.check_only {
+            if args.has(Flag::Check) {
                 log("--check was given, so nothing was installed.");
                 return Ok(());
             }
@@ -786,7 +803,7 @@ fn self_update(
                 selfupdate::CURRENT_VERSION
             ));
 
-            if args.check_only {
+            if args.has(Flag::Check) {
                 run.did_for(Code::UpdateAvailable, &latest);
                 log("--check was given, so nothing was installed.");
                 return Ok(());
@@ -867,6 +884,7 @@ fn report(config: &Config, outcome: &sync::Outcome, quiet: bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::time::{Duration, SystemTime};
 
@@ -879,8 +897,7 @@ mod tests {
 
     fn args() -> Args {
         Args {
-            quiet: true,
-            no_update_check: true,
+            flags: BTreeSet::from([Flag::Quiet, Flag::NoUpdateCheck]),
             ..Args::default()
         }
     }
@@ -891,7 +908,7 @@ mod tests {
         let path = config.outbox_dir().join(name);
         let mut file = fs::File::create(&path).unwrap();
         file.write_all(NOTE.as_bytes()).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(120))
+        file.set_modified(SystemTime::now() - Duration::from_mins(2))
             .unwrap();
     }
 
@@ -1185,10 +1202,10 @@ mod tests {
         settled_note(&config, "2026-09-30-a.md");
 
         push(&config, &quiet).unwrap();
-        record(&config, Recorded::LINK, &Ok(()));
+        record(&config, &Recorded::LINK, &Ok(()));
         record::<()>(
             &config,
-            Recorded::UNLINK,
+            &Recorded::UNLINK,
             &Err(anyhow::anyhow!("cannot read the settings")),
         );
 
