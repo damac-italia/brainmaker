@@ -103,6 +103,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
         stats.bytes += written;
         stats.files += 1;
 
+        #[cfg(unix)]
         apply_mode(&target, entry.unix_mode())?;
     }
 
@@ -126,11 +127,6 @@ fn apply_mode(path: &Path, mode: Option<u32>) -> Result<()> {
     let mode = (mode & 0o755) | 0o600;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .with_context(|| format!("cannot set the permissions of {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn apply_mode(_path: &Path, _mode: Option<u32>) -> Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The OAuth2 client-credentials grant that authorises every API request.
+//! The `OAuth2` client-credentials grant that authorises every API request.
 //!
 //! # Why this exists
 //!
@@ -68,7 +68,7 @@ pub const SCOPE_OUTBOX_READ: &str = "outbox:read";
 
 /// Lifetime we assume when the response omits `expires_in`. The server issues a
 /// token that lasts 10 minutes.
-const DEFAULT_LIFETIME: Duration = Duration::from_secs(600);
+const DEFAULT_LIFETIME: Duration = Duration::from_mins(10);
 
 /// How long before the server's expiry we stop using a token.
 ///
@@ -81,7 +81,7 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
 /// The value reaches us from the network and is added to a clock reading. One
 /// hour is six times what the server issues, and it keeps that sum far from an
 /// overflow.
-const MAX_LIFETIME: Duration = Duration::from_secs(3600);
+const MAX_LIFETIME: Duration = Duration::from_hours(1);
 
 /// Longest token we accept. A token longer than this is a server fault.
 const MAX_TOKEN_LEN: usize = 8192;
@@ -238,8 +238,7 @@ pub fn grants(config: &Config, scope: &str) -> Result<bool> {
 /// bounded value.
 fn usable_lifetime(expires_in: Option<u64>) -> Duration {
     expires_in
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_LIFETIME)
+        .map_or(DEFAULT_LIFETIME, Duration::from_secs)
         .min(MAX_LIFETIME)
         .saturating_sub(EXPIRY_MARGIN)
 }
@@ -314,7 +313,7 @@ fn check_token(token: &str) -> Result<()> {
 
 /// Turns a non-2xx token response into a message that names the cause.
 ///
-/// An OAuth2 endpoint answers a failure as `{"error": "invalid_client"}`, and
+/// An `OAuth2` endpoint answers a failure as `{"error": "invalid_client"}`, and
 /// it may add an `error_description`. That body says which half of the
 /// credential the server objected to, so it is appended to the guidance. An
 /// `invalid_scope` answer becomes [`InvalidScope`], which a caller can find.
@@ -352,7 +351,7 @@ fn reject(code: u16, body: &str, scope: &str) -> anyhow::Error {
     cause::failed(cause, Some(code), text)
 }
 
-/// The `error` code of an OAuth2 error body, such as `invalid_scope`.
+/// The `error` code of an `OAuth2` error body, such as `invalid_scope`.
 fn oauth_error(body: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct OAuthError {
@@ -388,9 +387,9 @@ pub fn base64(input: &[u8]) -> String {
 
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
@@ -451,18 +450,18 @@ mod tests {
         let cache = TokenCache::default();
         assert_eq!(cache.get(SCOPE_SYNC), None);
 
-        cache.put(SCOPE_SYNC, "a-token", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "a-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_SYNC).as_deref(), Some("a-token"));
     }
 
     #[test]
     fn the_cache_keeps_one_token_per_scope() {
         let cache = TokenCache::default();
-        cache.put(SCOPE_SYNC, "sync-token", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "sync-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_OUTBOX_WRITE), None);
         assert!(!cache.received(SCOPE_OUTBOX_WRITE));
 
-        cache.put(SCOPE_OUTBOX_WRITE, "write-token", Duration::from_secs(60));
+        cache.put(SCOPE_OUTBOX_WRITE, "write-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_SYNC).as_deref(), Some("sync-token"));
         assert_eq!(
             cache.get(SCOPE_OUTBOX_WRITE).as_deref(),
@@ -482,7 +481,7 @@ mod tests {
     #[test]
     fn the_cache_debug_output_never_shows_the_token() {
         let cache = TokenCache::default();
-        cache.put(SCOPE_SYNC, "super-secret-value", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "super-secret-value", Duration::from_mins(1));
         let shown = format!("{cache:?}");
         assert!(!shown.contains("super-secret-value"), "got {shown}");
         assert_eq!(shown, "TokenCache(held for sync)");
@@ -492,13 +491,16 @@ mod tests {
     fn bounds_the_lifetime_that_the_server_names() {
         assert_eq!(
             usable_lifetime(Some(u64::MAX)),
-            MAX_LIFETIME - EXPIRY_MARGIN
+            MAX_LIFETIME.checked_sub(EXPIRY_MARGIN).unwrap()
         );
         assert_eq!(
             usable_lifetime(Some(600)),
-            Duration::from_secs(600) - EXPIRY_MARGIN
+            Duration::from_mins(10).checked_sub(EXPIRY_MARGIN).unwrap()
         );
-        assert_eq!(usable_lifetime(None), DEFAULT_LIFETIME - EXPIRY_MARGIN);
+        assert_eq!(
+            usable_lifetime(None),
+            DEFAULT_LIFETIME.checked_sub(EXPIRY_MARGIN).unwrap()
+        );
         // A lifetime shorter than the margin is zero, not negative.
         assert_eq!(usable_lifetime(Some(5)), Duration::ZERO);
     }

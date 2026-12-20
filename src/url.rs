@@ -101,7 +101,7 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(&str, u16)> {
 
 /// Fails when a base URL must not carry a credential.
 ///
-/// brainmaker sends the client secret to the OAuth2 endpoint, and
+/// brainmaker sends the client secret to the `OAuth2` endpoint, and
 /// `Authorization: Bearer <token>` on every API request, so it requires
 /// `https://`. It accepts `http://` only when the host is this machine, because
 /// the credential then never reaches the network.

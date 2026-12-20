@@ -23,7 +23,7 @@ use crate::removal;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TEXT_TIMEOUT: Duration = Duration::from_secs(20);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(5);
 const USER_AGENT: &str = concat!("brainmaker/", env!("CARGO_PKG_VERSION"));
 
 /// How many redirects one request follows before it fails.
@@ -45,7 +45,7 @@ const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Body that both APIs return on a failure.
 ///
-/// Synapsis answers `{"error": "..."}`. An OAuth2 endpoint answers
+/// Synapsis answers `{"error": "..."}`. An `OAuth2` endpoint answers
 /// `{"error": "invalid_client"}`, and it may add an `error_description`.
 #[derive(Debug, Deserialize)]
 struct ErrorBody {
@@ -218,9 +218,10 @@ pub fn put_admin(config: &Config, url: &str, body: &str, limit: u64) -> Result<S
 /// true and as a `POST` otherwise.
 fn send_admin(config: &Config, put: bool, url: &str, body: &str, limit: u64) -> Result<String> {
     let agent = build_agent(TEXT_TIMEOUT);
-    let (request, verb) = match put {
-        true => (agent.put(url), "put to"),
-        false => (agent.post(url), "post to"),
+    let (request, verb) = if put {
+        (agent.put(url), "put to")
+    } else {
+        (agent.post(url), "post to")
     };
     let mut request = request
         .header("Content-Type", "application/json")
@@ -609,10 +610,10 @@ mod tests {
 
     #[test]
     fn reads_a_well_formed_content_release() {
-        let text = release("25c60772", &"a".repeat(64), 1152003);
+        let text = release("25c60772", &"a".repeat(64), 1_152_003);
         let parsed: ContentRelease = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.hash, "25c60772");
-        assert_eq!(parsed.size_bytes, 1152003);
+        assert_eq!(parsed.size_bytes, 1_152_003);
     }
 
     #[test]
@@ -705,7 +706,7 @@ mod tests {
     fn reads_a_signed_release() {
         let signer = Signer::new();
         signer.trust();
-        let payload = release("25c60772", &"a".repeat(64), 1152003);
+        let payload = release("25c60772", &"a".repeat(64), 1_152_003);
         let server = serving_latest(signer.envelope(&payload));
         let dir = temp_dir("remote-signed");
 
@@ -716,7 +717,7 @@ mod tests {
         };
         assert_eq!(read.hash, "25c60772");
         assert_eq!(read.sha256, "a".repeat(64));
-        assert_eq!(read.size_bytes, 1152003);
+        assert_eq!(read.size_bytes, 1_152_003);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -809,7 +810,7 @@ mod tests {
         // The client trusts one key, and a second one signs.
         Signer::new().trust();
         let stranger = Signer::new();
-        let payload = release("25c60772", &"a".repeat(64), 1152003);
+        let payload = release("25c60772", &"a".repeat(64), 1_152_003);
         let server = serving_latest(stranger.envelope(&payload));
         let dir = temp_dir("remote-stranger");
 
@@ -832,13 +833,16 @@ mod tests {
     fn refuses_a_release_whose_payload_was_altered() {
         let signer = Signer::new();
         signer.trust();
-        let signed: serde_json::Value =
-            serde_json::from_str(&signer.envelope(&release("25c60772", &"a".repeat(64), 1152003)))
-                .unwrap();
+        let envelope: serde_json::Value = serde_json::from_str(&signer.envelope(&release(
+            "25c60772",
+            &"a".repeat(64),
+            1_152_003,
+        )))
+        .unwrap();
         // A different release that carries the signature of the first one.
         let forged = serde_json::json!({
-            "payload": release("25c60772", &"b".repeat(64), 1152003),
-            "signature": signed["signature"],
+            "payload": release("25c60772", &"b".repeat(64), 1_152_003),
+            "signature": envelope["signature"],
         });
         let server = serving_latest(forged.to_string());
         let dir = temp_dir("remote-altered");

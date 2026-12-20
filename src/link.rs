@@ -24,7 +24,7 @@
 //!    directory.
 //! 4. The outbox directory under the root, owner-only, where Claude writes
 //!    the notes that `sync` sends.
-//! 5. On macOS, a LaunchAgent that runs `self-update` and then `sync` every
+//! 5. On macOS, a `LaunchAgent` that runs `self-update` and then `sync` every
 //!    hour, through the same program copy. [`crate::schedule`] says why and
 //!    when it is left out.
 //!
@@ -124,7 +124,7 @@ pub struct Report {
     pub settings_changed: bool,
     /// True when `CLAUDE.md` changed.
     pub briefing_changed: bool,
-    /// True when the LaunchAgent's property list changed.
+    /// True when the `LaunchAgent`'s property list changed.
     pub agent_changed: bool,
 }
 
@@ -272,6 +272,8 @@ pub fn remove_bridge(content: &Path, claude: &Path, agents: Option<&Agents>) -> 
 /// Claude reads `hookSpecificOutput.additionalContext` and puts the string in
 /// front of the model before the first user turn.
 pub fn session_context(config: &Config) -> Result<String> {
+    use std::fmt::Write as _;
+
     let content = config.content_dir();
     let mut text = String::new();
 
@@ -284,7 +286,7 @@ pub fn session_context(config: &Config) -> Result<String> {
             continue;
         }
         let body = cut(&body, cap, relative);
-        text.push_str(&format!("\n\n## {title} — `{relative}`\n\n{body}"));
+        let _ = write!(text, "\n\n## {title} — `{relative}`\n\n{body}");
     }
 
     if text.trim().is_empty() {
@@ -419,6 +421,7 @@ pub fn copy_program(from: &Path, to: &Path) -> Result<()> {
     let result = (|| -> Result<()> {
         fs::copy(from, &staged)
             .with_context(|| format!("cannot copy {} to {}", from.display(), staged.display()))?;
+        #[cfg(unix)]
         set_executable(&staged)?;
         fs::rename(&staged, to)
             .with_context(|| format!("cannot move {} to {}", staged.display(), to.display()))
@@ -456,11 +459,6 @@ fn set_executable(path: &Path) -> Result<()> {
     mode.set_mode(0o755);
     fs::set_permissions(path, mode)
         .with_context(|| format!("cannot set the mode on {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 /// Links every shipped skill into `~/.claude/skills`.
@@ -771,7 +769,7 @@ fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool> {
 
     if root
         .get("hooks")
-        .is_some_and(|value| value.as_object().is_some_and(|object| object.is_empty()))
+        .is_some_and(|value| value.as_object().is_some_and(serde_json::Map::is_empty))
     {
         root.remove("hooks");
     }

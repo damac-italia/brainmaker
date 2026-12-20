@@ -18,7 +18,7 @@ use crate::url;
 /// Environment variable that overrides the provisioned base URL.
 pub const API_BASE_ENV: &str = provision::KEY_API_BASE;
 
-/// Environment variable that overrides the provisioned OAuth2 endpoint.
+/// Environment variable that overrides the provisioned `OAuth2` endpoint.
 pub const JWT_ENDPOINT_ENV: &str = provision::KEY_JWT_ENDPOINT;
 
 /// Environment variable that overrides the provisioned client identifier.
@@ -27,7 +27,7 @@ pub const CLIENT_ID_ENV: &str = provision::KEY_CLIENT_ID;
 /// Environment variable that overrides the provisioned client secret.
 pub const CLIENT_SECRET_ENV: &str = provision::KEY_CLIENT_SECRET;
 
-/// Default route of the token endpoint, under the OAuth2 endpoint.
+/// Default route of the token endpoint, under the `OAuth2` endpoint.
 pub const DEFAULT_TOKEN_PATH: &str = "oauth2/token";
 
 /// Default route that returns the latest content hash.
@@ -121,7 +121,7 @@ impl Credentials {
     /// The client identifier and the client secret go into an `Authorization`
     /// header, so both must hold printable ASCII only. HTTP Basic separates the
     /// two with a colon, so the identifier must hold no colon.
-    pub fn new(jwt_endpoint: String, client_id: String, client_secret: String) -> Result<Self> {
+    pub fn new(jwt_endpoint: &str, client_id: String, client_secret: String) -> Result<Self> {
         let jwt_endpoint = jwt_endpoint.trim().to_string();
         url::check_base_url(JWT_ENDPOINT_ENV, &jwt_endpoint)?;
 
@@ -282,7 +282,7 @@ fn check_importable(settings: &Settings) -> Result<()> {
         settings.client_id(),
         settings.client_secret(),
     ) {
-        Credentials::new(endpoint.to_string(), id.to_string(), secret.to_string())?;
+        Credentials::new(endpoint, id.to_string(), secret.to_string())?;
     }
     Routes::load(|key| settings.get(key).map(str::to_string))?;
     Ok(())
@@ -449,6 +449,80 @@ pub struct Options {
     pub keep_config: bool,
 }
 
+/// Reads the settings from a provisioning file or the sealed store.
+///
+/// An import writes the sealed store first, and then removes the provisioning
+/// file unless the user asked to keep it.
+fn read_settings(
+    options: &Options,
+    store: &Path,
+    log: &dyn Fn(&str),
+) -> Result<(Settings, Source)> {
+    let mut source = Source::Stored;
+    let mut settings = Settings::default();
+
+    if let Some(path) = provision::find(options.config.as_deref(), store.is_file())? {
+        settings = provision::read(&path)?;
+        check_importable(&settings)
+            .with_context(|| format!("{} is not a usable provisioning file", path.display()))?;
+        let sealed = secretstore::seal(settings.to_text().as_bytes())?;
+        secretstore::write_owner_only(store, &sealed)?;
+        log(&format!(
+            "Imported the configuration from {}",
+            path.display()
+        ));
+        let binding = secretstore::binding();
+        if binding.is_weak() {
+            log(&format!(
+                "warning: this system gives no machine identifier, so the sealed settings \
+                 are bound to: {}. A copy of {} opens on another machine that has the \
+                 same binary.",
+                binding.name(),
+                store.display()
+            ));
+        }
+
+        let mut removed = false;
+        if options.keep_config {
+            log(&format!(
+                "warning: {} still holds the client secret, because --keep-config was given.",
+                path.display()
+            ));
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    removed = true;
+                    log(&format!("Removed {} after the import.", path.display()));
+                }
+                Err(error) => {
+                    // The settings are stored, so the run continues. Say
+                    // it plainly, because the file still holds the client
+                    // secret.
+                    log(&format!(
+                        "warning: cannot remove {}: {error}. Delete it yourself.",
+                        path.display()
+                    ));
+                }
+            }
+        }
+
+        source = Source::Imported {
+            from: path,
+            removed,
+        };
+    } else if store.is_file() {
+        let sealed =
+            std::fs::read(store).with_context(|| format!("cannot read {}", store.display()))?;
+        let plaintext = secretstore::open(&sealed)
+            .with_context(|| format!("cannot open {}", store.display()))?;
+        let text =
+            String::from_utf8(plaintext).context("the stored configuration is not valid UTF-8")?;
+        settings = provision::parse(&text).context("the stored configuration is damaged")?;
+    }
+
+    Ok((settings, source))
+}
+
 impl Config {
     /// Loads the settings for one run.
     ///
@@ -464,67 +538,7 @@ impl Config {
         let layout = Layout::resolve(options.root.as_deref())?;
 
         let store = layout.store_path();
-        let mut source = Source::Stored;
-        let mut settings = Settings::default();
-
-        if let Some(path) = provision::find(options.config.as_deref(), store.is_file())? {
-            settings = provision::read(&path)?;
-            check_importable(&settings)
-                .with_context(|| format!("{} is not a usable provisioning file", path.display()))?;
-            let sealed = secretstore::seal(settings.to_text().as_bytes())?;
-            secretstore::write_owner_only(&store, &sealed)?;
-            log(&format!(
-                "Imported the configuration from {}",
-                path.display()
-            ));
-            let binding = secretstore::binding();
-            if binding.is_weak() {
-                log(&format!(
-                    "warning: this system gives no machine identifier, so the sealed settings \
-                     are bound to: {}. A copy of {} opens on another machine that has the \
-                     same binary.",
-                    binding.name(),
-                    store.display()
-                ));
-            }
-
-            let mut removed = false;
-            if !options.keep_config {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {
-                        removed = true;
-                        log(&format!("Removed {} after the import.", path.display()));
-                    }
-                    Err(error) => {
-                        // The settings are stored, so the run continues. Say
-                        // it plainly, because the file still holds the client
-                        // secret.
-                        log(&format!(
-                            "warning: cannot remove {}: {error}. Delete it yourself.",
-                            path.display()
-                        ));
-                    }
-                }
-            } else {
-                log(&format!(
-                    "warning: {} still holds the client secret, because --keep-config was given.",
-                    path.display()
-                ));
-            }
-
-            source = Source::Imported {
-                from: path,
-                removed,
-            };
-        } else if store.is_file() {
-            let sealed = std::fs::read(&store)
-                .with_context(|| format!("cannot read {}", store.display()))?;
-            let plaintext = secretstore::open(&sealed)
-                .with_context(|| format!("cannot open {}", store.display()))?;
-            let text = String::from_utf8(plaintext)
-                .context("the stored configuration is not valid UTF-8")?;
-            settings = provision::parse(&text).context("the stored configuration is damaged")?;
-        }
+        let (settings, mut source) = read_settings(options, &store, log)?;
 
         // The environment can also carry an old key name, so check the merged
         // set rather than the stored one.
@@ -584,7 +598,7 @@ impl Config {
 
         let credentials = match (jwt_endpoint, client_id, client_secret) {
             (Some(endpoint), Some(id), Some(secret)) => {
-                Some(Credentials::new(endpoint, id, secret)?)
+                Some(Credentials::new(&endpoint, id, secret)?)
             }
             _ => None,
         };
@@ -931,7 +945,7 @@ impl Config {
         let mut config = Self::for_test(root, base_url);
         config.credentials = Some(
             Credentials::new(
-                jwt_endpoint.to_string(),
+                jwt_endpoint,
                 "the-client-id".to_string(),
                 "the-client-secret".to_string(),
             )
@@ -960,7 +974,7 @@ mod tests {
 
     fn credentials_for(endpoint: &str) -> Credentials {
         Credentials::new(
-            endpoint.to_string(),
+            endpoint,
             "the-client-id".to_string(),
             "super-secret-value".to_string(),
         )
@@ -1149,7 +1163,7 @@ mod tests {
     #[test]
     fn builds_the_basic_header() {
         let credentials = Credentials::new(
-            "https://api.example.test/swetsi/v1/".to_string(),
+            "https://api.example.test/swetsi/v1/",
             "id".to_string(),
             "secret".to_string(),
         )
@@ -1160,20 +1174,11 @@ mod tests {
 
     #[test]
     fn rejects_a_credential_that_cannot_be_sent() {
-        let endpoint = "https://api.example.test/swetsi/v1/".to_string();
+        let endpoint = "https://api.example.test/swetsi/v1/";
         // HTTP Basic separates the two values with a colon.
-        assert!(
-            Credentials::new(
-                endpoint.clone(),
-                "id:with:colon".to_string(),
-                "s".to_string()
-            )
-            .is_err()
-        );
+        assert!(Credentials::new(endpoint, "id:with:colon".to_string(), "s".to_string()).is_err());
         // A line feed would let the value write a further header.
-        assert!(
-            Credentials::new(endpoint.clone(), "id".to_string(), "a\r\nb".to_string()).is_err()
-        );
+        assert!(Credentials::new(endpoint, "id".to_string(), "a\r\nb".to_string()).is_err());
         assert!(Credentials::new(endpoint, "id".to_string(), String::new()).is_err());
     }
 
@@ -1181,7 +1186,7 @@ mod tests {
     fn rejects_a_plain_jwt_endpoint_that_leaves_this_machine() {
         assert!(
             Credentials::new(
-                "http://api.example.test/swetsi/v1/".to_string(),
+                "http://api.example.test/swetsi/v1/",
                 "id".to_string(),
                 "secret".to_string(),
             )
@@ -1189,7 +1194,7 @@ mod tests {
         );
         assert!(
             Credentials::new(
-                "http://localhost:8080/swetsi/v1/".to_string(),
+                "http://localhost:8080/swetsi/v1/",
                 "id".to_string(),
                 "secret".to_string(),
             )

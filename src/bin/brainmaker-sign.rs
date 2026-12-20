@@ -27,7 +27,7 @@
 //! ```
 //!
 //! The tool uses `ring`, which the crate already depends on, so signing needs
-//! no OpenSSL. That matters on macOS, whose system LibreSSL does not sign
+//! no OpenSSL. That matters on macOS, whose system `LibreSSL` does not sign
 //! Ed25519 reliably.
 
 use std::path::Path;
@@ -45,12 +45,12 @@ use serde::{Deserialize, Serialize};
 /// never touches the runner's disk.
 const KEY_ENV: &str = "BRAINMAKER_SIGNING_KEY";
 
-/// Length of a content hash. The client holds the same value as HASH_LEN
+/// Length of a content hash. The client holds the same value as `HASH_LEN`
 /// in src/config.rs, and a test below fails when the two differ.
 const HASH_LEN: usize = 8;
 
 /// Largest archive that the client installs. The client holds the same
-/// value as MAX_ARCHIVE_BYTES in src/config.rs, and a test below fails
+/// value as `MAX_ARCHIVE_BYTES` in src/config.rs, and a test below fails
 /// when the two differ.
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -108,7 +108,7 @@ fn main() -> ExitCode {
 
 fn run(args: &[&str]) -> Result<()> {
     match args {
-        [] | ["-h"] | ["--help"] => {
+        [] | ["-h" | "--help"] => {
             print!("{HELP}");
             Ok(())
         }
@@ -581,7 +581,7 @@ mod tests {
     }
 
     /// A content release whose "sequence" is `sequence`, whatever its type.
-    fn release_with_sequence(sequence: serde_json::Value) -> String {
+    fn release_with_sequence(sequence: &serde_json::Value) -> String {
         serde_json::json!({
             "hash": "abcd1234",
             "sha256": DIGEST,
@@ -714,8 +714,8 @@ mod tests {
 
     #[test]
     fn a_content_release_may_carry_a_sequence() {
-        check_content(&release_with_sequence(serde_json::json!(5))).unwrap();
-        check_content(&release_with_sequence(serde_json::json!(u64::MAX))).unwrap();
+        check_content(&release_with_sequence(&serde_json::json!(5))).unwrap();
+        check_content(&release_with_sequence(&serde_json::json!(u64::MAX))).unwrap();
 
         // A release from a signer older than the sequence carries none.
         check_content(&release(1024)).unwrap();
@@ -731,7 +731,7 @@ mod tests {
             serde_json::json!(true),
         ];
         for sample in samples {
-            let error = check_content(&release_with_sequence(sample.clone())).unwrap_err();
+            let error = check_content(&release_with_sequence(&sample)).unwrap_err();
             assert!(
                 error.to_string().contains("\"sequence\""),
                 "the sequence {sample} gave: {error:#}"

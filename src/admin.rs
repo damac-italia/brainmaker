@@ -404,8 +404,7 @@ pub fn stamp(body: &str, operator: &str, flags: &[String]) -> Result<String, Str
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let bare = |line: &str| -> String {
         line.strip_suffix('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .unwrap_or(line)
+            .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l))
             .to_string()
     };
     let close = lines
@@ -569,7 +568,8 @@ pub struct Bundle {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Client {
-    pub client_id: String,
+    #[serde(rename = "client_id")]
+    pub id: String,
     pub operator: Option<String>,
     /// Part of the shape. The admin's brief carries no display name.
     #[serde(rename = "display_name")]
@@ -607,7 +607,7 @@ fn check_fleet(fleet: &Fleet) -> Result<()> {
         check_time(time, "bundle.published_at")?;
     }
     for client in &fleet.clients {
-        check_client_id(&client.client_id)?;
+        check_client_id(&client.id)?;
         if let Some(operator) = &client.operator {
             check_operator(operator)?;
         }
@@ -699,7 +699,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
                 .or_default()
                 .push(client),
             None => unregistered.push(Unregistered {
-                client_id: client.client_id.clone(),
+                client_id: client.id.clone(),
                 last_sync_at: client.last_seen_at.clone(),
                 last_ip: client.last_ip.clone(),
             }),
@@ -715,7 +715,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
                 .max_by_key(|client| {
                     (
                         client.last_seen_at.as_deref().and_then(instant),
-                        std::cmp::Reverse(client.client_id.clone()),
+                        std::cmp::Reverse(client.id.clone()),
                     )
                 });
             let last_push_at = clients
@@ -724,7 +724,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
                 .max_by_key(|time| instant(time))
                 .map(str::to_string);
             let state = OperatorState {
-                client_id: current.map(|client| client.client_id.clone()),
+                client_id: current.map(|client| client.id.clone()),
                 platform: current.and_then(|client| client.platform.clone()),
                 brainmaker_version: current.and_then(|client| client.brainmaker_version.clone()),
                 content_version: current.and_then(|client| client.content_version.clone()),
@@ -736,7 +736,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
                 clients: clients
                     .iter()
                     .map(|client| ClientState {
-                        client_id: client.client_id.clone(),
+                        client_id: client.id.clone(),
                         retired: client.retired,
                         platform: client.platform.clone(),
                         brainmaker_version: client.brainmaker_version.clone(),
@@ -763,8 +763,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
 pub fn status_lines(state: &TeamState) -> Vec<String> {
     let value = |text: &Option<String>| {
         text.as_deref()
-            .map(remote::printable)
-            .unwrap_or_else(|| "-".to_string())
+            .map_or_else(|| "-".to_string(), remote::printable)
     };
     let mut lines = Vec::new();
     for (operator, entry) in &state.operators {
@@ -775,8 +774,7 @@ pub fn status_lines(state: &TeamState) -> Vec<String> {
             value(&entry.platform),
             entry
                 .outbox_pending
-                .map(|count| count.to_string())
-                .unwrap_or_else(|| "-".to_string()),
+                .map_or_else(|| "-".to_string(), |count| count.to_string()),
             entry.notes_pushed_7d
         ));
     }
@@ -853,7 +851,7 @@ pub fn syncs(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<Cli
                 .clients
                 .into_iter()
                 .filter(|client| client.operator.as_deref() == Some(operator.as_str()))
-                .map(|client| client.client_id)
+                .map(|client| client.id)
                 .collect();
             if ids.is_empty() {
                 bail!("the server registers no client to {operator}");
@@ -892,8 +890,7 @@ pub fn syncs(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<Cli
 pub fn sync_line(sync: &ClientSync) -> String {
     let value = |text: &Option<String>| {
         text.as_deref()
-            .map(remote::printable)
-            .unwrap_or_else(|| "-".to_string())
+            .map_or_else(|| "-".to_string(), remote::printable)
     };
     format!(
         "{}  {}  {}  {}  {}  {}  {}",
@@ -1141,18 +1138,19 @@ pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan> {
     for client in selected(config, selector)? {
         // Only a retired client can hold an order, so the others cost no
         // request.
-        let held = match client.retired {
-            true => removal_of(config, &client.client_id)?,
-            false => None,
+        let held = if client.retired {
+            removal_of(config, &client.id)?
+        } else {
+            None
         };
         match held {
-            Some(removal) => plan.ordered.push((client.client_id, removal.ordered_at)),
+            Some(removal) => plan.ordered.push((client.id, removal.ordered_at)),
             None => plan.targets.push(Retiring {
                 too_old: client
                     .brainmaker_version
                     .as_deref()
                     .is_some_and(|named| version::is_newer(FIRST_VERSION_WITH_REMOVAL, named)),
-                client_id: client.client_id,
+                client_id: client.id,
                 operator: client.operator,
                 last_sync_at: client.last_seen_at,
                 brainmaker_version: client.brainmaker_version,
@@ -1166,21 +1164,23 @@ pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan> {
 /// The question that `admin retire` asks before it stores an order. Every
 /// value from the server loses its control characters.
 pub fn retire_question(plan: &RetirePlan, outbox: removal::Outbox) -> String {
+    use std::fmt::Write as _;
+
     let value = |text: &Option<String>| {
         text.as_deref()
-            .map(remote::printable)
-            .unwrap_or_else(|| "-".to_string())
+            .map_or_else(|| "-".to_string(), remote::printable)
     };
     let mut text = String::from("This takes brainmaker off the machine of each client below:\n\n");
     for target in &plan.targets {
-        text.push_str(&format!(
-            "  - {}  {}  last sync {}  version {}  {}\n",
+        let _ = writeln!(
+            text,
+            "  - {}  {}  last sync {}  version {}  {}",
             target.client_id,
             target.operator.as_deref().unwrap_or("unregistered"),
             value(&target.last_sync_at),
             value(&target.brainmaker_version),
             value(&target.platform)
-        ));
+        );
     }
     text.push_str(
         "\nThe server retires each client, and gives it no content from now on. At its next\n\
@@ -1194,17 +1194,19 @@ pub fn retire_question(plan: &RetirePlan, outbox: removal::Outbox) -> String {
         }
     });
     if plan.targets.iter().any(|target| target.too_old) {
-        text.push_str(&format!(
+        let _ = writeln!(
+            text,
             "A client that runs a version older than {FIRST_VERSION_WITH_REMOVAL} does not know \
              removal orders. It keeps\nits content until it updates, and obeys at the first \
-             sync after that.\n"
-        ));
+             sync after that."
+        );
     }
-    text.push_str(&format!(
+    let _ = write!(
+        text,
         "This has no way back: a client that received an order is never restored, and a\n\
          person who comes back gets a new client.\n\nRetire {} client(s)? [y/N] ",
         plan.targets.len()
-    ));
+    );
     text
 }
 
@@ -1263,7 +1265,7 @@ fn selected(config: &Config, selector: &Selector) -> Result<Vec<Client>> {
         .clients
         .into_iter()
         .filter(|client| match selector {
-            Selector::Client(client_id) => &client.client_id == client_id,
+            Selector::Client(client_id) => &client.id == client_id,
             Selector::Operator(operator) => client.operator.as_deref() == Some(operator.as_str()),
         })
         .collect();
@@ -1317,18 +1319,19 @@ pub fn diagnose(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<
     selected(config, selector)?
         .into_iter()
         .map(|client| {
-            let url = config.admin_diagnostics_url(&client.client_id, limit);
+            let url = config.admin_diagnostics_url(&client.id, limit);
             let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES)
                 .map_err(with_scope_hint)
                 .map_err(with_route_hint)?;
             let found: Diagnostics = serde_json::from_str(&body)
                 .with_context(|| format!("{url} did not return the expected diagnostics"))?;
-            check_diagnostics(&found, &client.client_id)?;
+            check_diagnostics(&found, &client.id)?;
             // Only a retired client can have a removal order, so the others
             // cost no request.
-            let removal = match client.retired {
-                true => removal_of(config, &client.client_id)?,
-                false => None,
+            let removal = if client.retired {
+                removal_of(config, &client.id)?
+            } else {
+                None
             };
             Ok(Diagnosis {
                 findings: findings(
@@ -1337,7 +1340,7 @@ pub fn diagnose(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<
                     found.report.as_ref(),
                     &found.events,
                 ),
-                client_id: client.client_id,
+                client_id: client.id,
                 operator: client.operator,
                 retired: client.retired,
                 removal,
@@ -1439,6 +1442,25 @@ fn findings(
     report: Option<&Report>,
     events: &[LoggedEvent],
 ) -> Vec<String> {
+    let mut found = registry_findings(client, removal, events);
+    if client.retired && removal.is_some() {
+        return found;
+    }
+    let Some(report) = report else {
+        found.push(no_report_finding(client));
+        return found;
+    };
+    report_findings(&mut found, client, report, events);
+    found
+}
+
+/// The findings that the registry alone shows: a retired client, or one that
+/// no operator holds.
+fn registry_findings(
+    client: &Client,
+    removal: Option<&Removal>,
+    events: &[LoggedEvent],
+) -> Vec<String> {
     let mut found = Vec::new();
     if client.retired {
         found.push(
@@ -1451,7 +1473,6 @@ fn findings(
             // report is older than the removal, and it stays in the lines
             // above for the admin to read.
             found.push(removal_finding(client, removal, events));
-            return found;
         }
     } else if client.operator.is_none() {
         found.push(
@@ -1460,29 +1481,38 @@ fn findings(
                 .to_string(),
         );
     }
+    found
+}
 
-    let Some(report) = report else {
-        found.push(match (&client.last_seen_at, &client.brainmaker_version) {
-            (None, _) => "The server never saw this client sync.".to_string(),
-            (Some(_), Some(named)) if version::is_newer(FIRST_VERSION_WITH_PUSH, named) => format!(
-                "This client runs brainmaker {}. That version has no push, which came with \
-                 {FIRST_VERSION_WITH_PUSH}, so it sends no note and no report. Update it.",
-                remote::printable(named)
+/// The finding for a client that has no report: what its last sync says.
+fn no_report_finding(client: &Client) -> String {
+    match (&client.last_seen_at, &client.brainmaker_version) {
+        (None, _) => "The server never saw this client sync.".to_string(),
+        (Some(_), Some(named)) if version::is_newer(FIRST_VERSION_WITH_PUSH, named) => format!(
+            "This client runs brainmaker {}. That version has no push, which came with \
+             {FIRST_VERSION_WITH_PUSH}, so it sends no note and no report. Update it.",
+            remote::printable(named)
+        ),
+        (Some(_), named) => format!(
+            "The server holds no report from this client. Its last sync named {}, and a \
+             version that sends reports sends one with its sync. So this client is too \
+             old for reports, or its reports do not arrive. This brainmaker is {}.",
+            named.as_deref().map_or_else(
+                || "no version".to_string(),
+                |named| format!("brainmaker {}", remote::printable(named))
             ),
-            (Some(_), named) => format!(
-                "The server holds no report from this client. Its last sync named {}, and a \
-                 version that sends reports sends one with its sync. So this client is too \
-                 old for reports, or its reports do not arrive. This brainmaker is {}.",
-                named
-                    .as_deref()
-                    .map(|named| format!("brainmaker {}", remote::printable(named)))
-                    .unwrap_or_else(|| "no version".to_string()),
-                selfupdate::CURRENT_VERSION
-            ),
-        });
-        return found;
-    };
+            selfupdate::CURRENT_VERSION
+        ),
+    }
+}
 
+/// Adds what one client's report says about its state to `found`.
+fn report_findings(
+    found: &mut Vec<String>,
+    client: &Client,
+    report: &Report,
+    events: &[LoggedEvent],
+) {
     // A report that the syncs left behind describes the machine as it was.
     let behind = client
         .last_seen_at
@@ -1514,6 +1544,41 @@ fn findings(
         Some(Presence::Present) | None => {}
     }
 
+    outbox_findings(found, client, report, events);
+
+    if let Some(runs) = &report.version
+        && version::is_newer(selfupdate::CURRENT_VERSION, runs)
+    {
+        let mut text = format!(
+            "That machine runs brainmaker {}, and this one runs {}.",
+            remote::printable(runs),
+            selfupdate::CURRENT_VERSION
+        );
+        if matches!(report.link.agent, Some(Agent::Absent | Agent::None)) {
+            text.push_str(
+                " It has no hourly agent, so it updates only when someone runs self-update.",
+            );
+        }
+        found.push(text);
+    }
+    if report.events_dropped > 0 {
+        found.push(format!(
+            "The server did not know {} line(s) of the last report and dropped them. The \
+             server is older than that client.",
+            report.events_dropped
+        ));
+    }
+}
+
+/// Adds what one client's report says about its outbox to `found`.
+fn outbox_findings(
+    found: &mut Vec<String>,
+    client: &Client,
+    report: &Report,
+    events: &[LoggedEvent],
+) {
+    use std::fmt::Write as _;
+
     let waiting = report.outbox.waiting.unwrap_or(0);
     let rejected = report.outbox.rejected.unwrap_or(0);
     let sent = report.outbox.sent.unwrap_or(0);
@@ -1529,10 +1594,7 @@ fn findings(
         );
         let rules = broken_rules(events);
         if !rules.is_empty() {
-            text.push_str(&format!(
-                " The run log names the rule: {}.",
-                rules.join(", ")
-            ));
+            let _ = write!(text, " The run log names the rule: {}.", rules.join(", "));
         }
         found.push(text);
     }
@@ -1563,36 +1625,14 @@ fn findings(
              rejected, and none was sent. {COWORK_HINT}"
         ));
     }
-
-    if let Some(runs) = &report.version
-        && version::is_newer(selfupdate::CURRENT_VERSION, runs)
-    {
-        let mut text = format!(
-            "That machine runs brainmaker {}, and this one runs {}.",
-            remote::printable(runs),
-            selfupdate::CURRENT_VERSION
-        );
-        if matches!(report.link.agent, Some(Agent::Absent | Agent::None)) {
-            text.push_str(
-                " It has no hourly agent, so it updates only when someone runs self-update.",
-            );
-        }
-        found.push(text);
-    }
-    if report.events_dropped > 0 {
-        found.push(format!(
-            "The server did not know {} line(s) of the last report and dropped them. The \
-             server is older than that client.",
-            report.events_dropped
-        ));
-    }
-    found
 }
 
 /// Says where the removal of a client stands: the order waits, the client
 /// has it and did not obey, the removal stopped part-way, or brainmaker is
 /// gone from that machine.
 fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -> String {
+    use std::fmt::Write as _;
+
     if let Some(report) = &removal.report {
         return match report.outcome {
             removal::Outcome::Removed => {
@@ -1609,12 +1649,18 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
                 }
                 match (removal.outbox, report.notes_unsent) {
                     (_, None | Some(0)) => {}
-                    (removal::Outbox::Keep, Some(notes)) => text.push_str(&format!(
-                        " {notes} note(s) that were never sent stay in its outbox."
-                    )),
-                    (removal::Outbox::Remove, Some(notes)) => text.push_str(&format!(
-                        " {notes} note(s) that were never sent went with its outbox."
-                    )),
+                    (removal::Outbox::Keep, Some(notes)) => {
+                        let _ = write!(
+                            text,
+                            " {notes} note(s) that were never sent stay in its outbox."
+                        );
+                    }
+                    (removal::Outbox::Remove, Some(notes)) => {
+                        let _ = write!(
+                            text,
+                            " {notes} note(s) that were never sent went with its outbox."
+                        );
+                    }
                 }
                 text
             }
@@ -1649,12 +1695,13 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
             && event.status == Some(removal::GONE)
     });
     if too_old {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             " It runs brainmaker {}, and removal orders came with \
              {FIRST_VERSION_WITH_REMOVAL}. It keeps its content until it updates, and it obeys \
              the order at the first sync after that.",
             remote::printable(client.brainmaker_version.as_deref().unwrap_or("-"))
-        ));
+        );
     } else {
         text.push_str(match refusal.and_then(|event| event.cause) {
             Some(Cause::Signature) => {
@@ -1734,22 +1781,22 @@ fn last_push(events: &[LoggedEvent]) -> Option<String> {
     }
 }
 
+/// Formats an optional value from a report as a word, or `-`.
+fn named<T: Serialize>(value: Option<&T>) -> String {
+    value.map_or_else(|| "-".to_string(), word)
+}
+
 /// The lines that `diagnose` prints for one client. Every value from the
 /// server loses its control characters.
 pub fn diagnosis_lines(diagnosis: &Diagnosis) -> Vec<String> {
+    use std::fmt::Write as _;
+
     let value = |text: &Option<String>| {
         text.as_deref()
-            .map(remote::printable)
-            .unwrap_or_else(|| "-".to_string())
+            .map_or_else(|| "-".to_string(), remote::printable)
     };
-    let number = |count: Option<u64>| {
-        count
-            .map(|count| count.to_string())
-            .unwrap_or_else(|| "-".to_string())
-    };
-    fn named<T: Serialize>(value: &Option<T>) -> String {
-        value.as_ref().map(word).unwrap_or_else(|| "-".to_string())
-    }
+    let number =
+        |count: Option<u64>| count.map_or_else(|| "-".to_string(), |count| count.to_string());
 
     let mut lines = Vec::new();
     lines.push(format!(
@@ -1773,13 +1820,16 @@ pub fn diagnosis_lines(diagnosis: &Diagnosis) -> Vec<String> {
         );
         match &removal.report {
             None => line.push_str("  reported -"),
-            Some(report) => line.push_str(&format!(
-                "  reported {} {}  root {}  notes unsent {}",
-                word(&report.outcome),
-                report.received_at,
-                named(&report.root),
-                number(report.notes_unsent)
-            )),
+            Some(report) => {
+                let _ = write!(
+                    line,
+                    "  reported {} {}  root {}  notes unsent {}",
+                    word(&report.outcome),
+                    report.received_at,
+                    named(report.root.as_ref()),
+                    number(report.notes_unsent)
+                );
+            }
         }
         lines.push(line);
     }
@@ -1808,10 +1858,10 @@ pub fn diagnosis_lines(diagnosis: &Diagnosis) -> Vec<String> {
             ));
             lines.push(format!(
                 "  link      hook {}  block {}  skills {}  agent {}",
-                named(&report.link.hook),
-                named(&report.link.block),
+                named(report.link.hook.as_ref()),
+                named(report.link.block.as_ref()),
                 number(report.link.skills),
-                named(&report.link.agent)
+                named(report.link.agent.as_ref())
             ));
             lines.push(format!(
                 "  outbox    waiting {}  rejected {}  sent {}  ignored {}  last push {}  operator {}",
@@ -1843,6 +1893,8 @@ pub fn diagnosis_lines(diagnosis: &Diagnosis) -> Vec<String> {
 /// One line of the run log: the time, the command, what it did, and then each
 /// value that the line holds.
 fn event_line(event: &LoggedEvent) -> String {
+    use std::fmt::Write as _;
+
     let mut line = format!(
         "{}  {}  {}",
         event.at,
@@ -1850,22 +1902,22 @@ fn event_line(event: &LoggedEvent) -> String {
         word(&event.code)
     );
     if let Some(cause) = &event.cause {
-        line.push_str(&format!("  {}", word(cause)));
+        let _ = write!(line, "  {}", word(cause));
     }
     if let Some(status) = event.status {
-        line.push_str(&format!("  HTTP {status}"));
+        let _ = write!(line, "  HTTP {status}");
     }
     if let Some(rule) = &event.rule {
-        line.push_str(&format!("  rule {}", word(rule)));
+        let _ = write!(line, "  rule {}", word(rule));
     }
     if let Some(count) = event.count {
-        line.push_str(&format!("  count {count}"));
+        let _ = write!(line, "  count {count}");
     }
     if let Some(hash) = &event.hash {
-        line.push_str(&format!("  {}", remote::printable(hash)));
+        let _ = write!(line, "  {}", remote::printable(hash));
     }
     if let Some(version) = &event.version {
-        line.push_str(&format!("  {}", remote::printable(version)));
+        let _ = write!(line, "  {}", remote::printable(version));
     }
     line
 }
@@ -1966,7 +2018,7 @@ mod tests {
         serde_json::json!({ "notes": notes }).to_string()
     }
 
-    fn admin_server(pages: Vec<String>, ack: &str) -> Server {
+    fn admin_server(pages: &[String], ack: &str) -> Server {
         let mut outbox = Route::get("/admin/outbox?limit=100", pages[0].clone());
         for next in &pages[1..] {
             outbox = outbox.then(200, next.clone());
@@ -1989,7 +2041,7 @@ mod tests {
     #[test]
     fn pull_outbox_writes_each_note_with_two_dates_and_acks_it() {
         let server = admin_server(
-            vec![
+            &[
                 page(&[
                     note(
                         "n1",
@@ -2048,7 +2100,7 @@ mod tests {
     #[test]
     fn pull_outbox_never_replaces_a_file() {
         let server = admin_server(
-            vec![
+            &[
                 page(&[note(
                     "n1",
                     "2026-09-29-a.md",
@@ -2076,7 +2128,7 @@ mod tests {
     #[test]
     fn a_note_already_on_disk_counts_as_written() {
         let server = admin_server(
-            vec![
+            &[
                 page(&[note(
                     "n1",
                     "2026-09-29-a.md",
@@ -2108,7 +2160,7 @@ mod tests {
         let mut short = note("n4", "2026-09-29-d.md", "2026-09-29T18:00:00+02:00", &[]);
         short["size_bytes"] = serde_json::json!(1);
         let server = admin_server(
-            vec![
+            &[
                 page(&[
                     note("n1", "2026-09-29-a.md", "2026-09-29T18:00:00+02:00", &[]),
                     altered.clone(),
@@ -2149,7 +2201,7 @@ mod tests {
 
     #[test]
     fn pull_outbox_removes_what_a_stopped_run_left() {
-        let server = admin_server(vec![page(&[])], r#"{"acked":0}"#);
+        let server = admin_server(&[page(&[])], r#"{"acked":0}"#);
         let (dir, config, inbox) = admin_config(&server, "admin-leftover");
         fs::write(inbox.join(".brainmaker-pull-42-0"), "half a note").unwrap();
         fs::write(inbox.join(".other"), "not ours").unwrap();
@@ -2163,7 +2215,7 @@ mod tests {
 
     #[test]
     fn pull_outbox_refuses_a_directory_that_does_not_exist() {
-        let server = admin_server(vec![page(&[])], r#"{"acked":0}"#);
+        let server = admin_server(&[page(&[])], r#"{"acked":0}"#);
         let (dir, config, inbox) = admin_config(&server, "admin-no-dir");
         let missing = inbox.join("absent");
 
@@ -2179,7 +2231,7 @@ mod tests {
 
     #[test]
     fn pull_outbox_waits_for_no_other_admin_run() {
-        let server = admin_server(vec![page(&[])], r#"{"acked":0}"#);
+        let server = admin_server(&[page(&[])], r#"{"acked":0}"#);
         let (dir, config, inbox) = admin_config(&server, "admin-lock");
         let held = lock::acquire(&config.admin_lock_file(), Duration::ZERO)
             .unwrap()
@@ -2578,7 +2630,7 @@ mod tests {
     fn removal_of_gabriele(
         outbox: &str,
         served_at: Option<&str>,
-        report: Option<serde_json::Value>,
+        report: Option<&serde_json::Value>,
     ) -> serde_json::Value {
         json!({
             "ordered_at": "2026-10-06T12:00:00+02:00",
@@ -2692,7 +2744,7 @@ mod tests {
             removal_of_gabriele(
                 "remove",
                 served,
-                Some(report("removed", Some("removed"), Some(0))),
+                Some(&report("removed", Some("removed"), Some(0))),
             ),
             Vec::new(),
         );
@@ -2707,7 +2759,7 @@ mod tests {
             removal_of_gabriele(
                 "keep",
                 served,
-                Some(report("removed", Some("kept"), Some(2))),
+                Some(&report("removed", Some("kept"), Some(2))),
             ),
             Vec::new(),
         );
@@ -2722,7 +2774,7 @@ mod tests {
             removal_of_gabriele(
                 "remove",
                 served,
-                Some(report("removed", Some("removed"), Some(3))),
+                Some(&report("removed", Some("removed"), Some(3))),
             ),
             Vec::new(),
         );
@@ -2733,7 +2785,7 @@ mod tests {
 
         let failed = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, Some(report("failed", None, None))),
+            removal_of_gabriele("keep", served, Some(&report("failed", None, None))),
             Vec::new(),
         );
         assert!(failed.contains("stopped part-way"), "{failed}");
@@ -2748,7 +2800,7 @@ mod tests {
         let removal = removal_of_gabriele(
             "keep",
             Some("2026-10-06T12:05:00+02:00"),
-            Some(json!({
+            Some(&json!({
                 "received_at": "2026-10-06T12:05:01+02:00",
                 "outcome": "removed",
                 "root": "kept",
@@ -2776,11 +2828,11 @@ mod tests {
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-a/diagnostics?limit=5",
-                diagnostics_body("brainmaker-sync-a", None, Vec::new()),
+                diagnostics_body("brainmaker-sync-a", None, &[]),
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-b/diagnostics?limit=5",
-                diagnostics_body("brainmaker-sync-b", None, Vec::new()),
+                diagnostics_body("brainmaker-sync-b", None, &[]),
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-b/removal",
@@ -2852,7 +2904,6 @@ mod tests {
 
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let path = dir.join("removal-signing.key");
         fs::write(&path, hex(pkcs8.as_ref())).unwrap();
         crate::signature::trust_for_removal_in_this_test(&[hex(pair.public_key().as_ref())]);
@@ -3396,14 +3447,15 @@ mod tests {
 
     fn diagnostics_body(
         client_id: &str,
-        report: Option<serde_json::Value>,
-        events: Vec<serde_json::Value>,
+        report: Option<&serde_json::Value>,
+        events: &[serde_json::Value],
     ) -> String {
         json!({ "client_id": client_id, "report": report, "events": events }).to_string()
     }
 
-    #[test]
-    fn diagnose_reads_every_client_of_an_operator_and_prints_what_it_found() {
+    /// The server of the diagnose test: two clients of one operator and one
+    /// client of another.
+    fn diagnose_operator_server() -> Server {
         let mut absent = with_notes(0, 0, 0);
         absent["link"] =
             json!({ "hook": "absent", "block": "absent", "skills": 0, "agent": "present" });
@@ -3448,7 +3500,7 @@ mod tests {
             Some("2026-09-01T10:00:03+02:00"),
         );
         second["brainmaker_version"] = json!("0.1.7");
-        let server = Server::start(vec![
+        Server::start(vec![
             Route::token("outbox:read", r#"{"access_token":"read-token"}"#),
             Route::get(
                 "/admin/clients",
@@ -3460,15 +3512,26 @@ mod tests {
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-a/diagnostics?limit=20",
-                diagnostics_body("brainmaker-sync-a", Some(absent), events),
+                diagnostics_body("brainmaker-sync-a", Some(&absent), &events),
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-b/diagnostics?limit=20",
-                diagnostics_body("brainmaker-sync-b", None, Vec::new()),
+                diagnostics_body("brainmaker-sync-b", None, &[]),
             ),
-        ]);
+        ])
+    }
+
+    /// A temporary directory and configuration for the diagnose server.
+    fn diagnose_operator_fixture() -> (Server, PathBuf, Config) {
+        let server = diagnose_operator_server();
         let dir = temp_dir("admin-diagnose");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+        (server, dir, config)
+    }
+
+    #[test]
+    fn diagnose_reads_every_client_of_an_operator_and_prints_what_it_found() {
+        let (server, dir, config) = diagnose_operator_fixture();
 
         let diagnoses = diagnose(&config, &Selector::Operator("gabriele".into()), 20).unwrap();
 
@@ -3555,7 +3618,7 @@ mod tests {
             ),
             Route::get(
                 "/admin/clients/brainmaker-sync-old/diagnostics?limit=5",
-                diagnostics_body("brainmaker-sync-old", Some(healthy()), Vec::new()),
+                diagnostics_body("brainmaker-sync-old", Some(&healthy()), &[]),
             ),
         ]);
         let dir = temp_dir("admin-diagnose-client");
@@ -3631,19 +3694,19 @@ mod tests {
         bad_platform["platform"] = json!("darwin arm64\u{7}");
         let a = "brainmaker-sync-a";
         for body in [
-            diagnostics_body(a, Some(extra), Vec::new()),
-            diagnostics_body(a, Some(bad_time), Vec::new()),
-            diagnostics_body(a, Some(bad_hash), Vec::new()),
-            diagnostics_body(a, Some(bad_version), Vec::new()),
-            diagnostics_body(a, Some(bad_word), Vec::new()),
-            diagnostics_body(a, Some(bad_platform), Vec::new()),
+            diagnostics_body(a, Some(&extra), &[]),
+            diagnostics_body(a, Some(&bad_time), &[]),
+            diagnostics_body(a, Some(&bad_hash), &[]),
+            diagnostics_body(a, Some(&bad_version), &[]),
+            diagnostics_body(a, Some(&bad_word), &[]),
+            diagnostics_body(a, Some(&bad_platform), &[]),
             // A line with a word that this program does not know.
-            diagnostics_body(a, None, vec![logged(1, "sync", "content.replaced")]),
-            diagnostics_body(a, None, vec![logged(1, "rm -rf", "content.updated")]),
+            diagnostics_body(a, None, &[logged(1, "sync", "content.replaced")]),
+            diagnostics_body(a, None, &[logged(1, "rm -rf", "content.updated")]),
             diagnostics_body(
                 a,
                 None,
-                vec![with(
+                &[with(
                     logged(1, "sync", "content.updated"),
                     "at",
                     json!("now"),
@@ -3652,14 +3715,14 @@ mod tests {
             diagnostics_body(
                 a,
                 None,
-                vec![with(
+                &[with(
                     logged(1, "sync", "content.updated"),
                     "text",
                     json!("x"),
                 )],
             ),
             // The diagnostics of another client than the one that was asked.
-            diagnostics_body("brainmaker-sync-b", None, Vec::new()),
+            diagnostics_body("brainmaker-sync-b", None, &[]),
         ] {
             let server = Server::start(vec![
                 Route::token("outbox:read", r#"{"access_token":"r"}"#),

@@ -476,7 +476,7 @@ mod tests {
     fn installs_the_first_sequenced_release() {
         // Nothing that is installed carries a sequence, so nothing orders the
         // first release that does.
-        check_order(None, Some(1760000000)).unwrap();
+        check_order(None, Some(1_760_000_000)).unwrap();
     }
 
     #[test]
@@ -736,19 +736,19 @@ mod tests {
     fn refuses_an_archive_that_differs_from_the_signed_digest() {
         let signer = Signer::new();
         signer.trust();
-        let signed = testutil::zip_of(&[("notes.md", b"signed bytes")]);
-        let served = testutil::zip_of(&[("notes.md", b"forged bytes")]);
+        let described = testutil::zip_of(&[("notes.md", b"signed bytes")]);
+        let forged = testutil::zip_of(&[("notes.md", b"forged bytes")]);
         assert_eq!(
-            signed.len(),
-            served.len(),
+            described.len(),
+            forged.len(),
             "the two archives must differ in content alone"
         );
         let server = Server::start(routes(
             &signer,
             "a1b2c3d4",
-            &signed,
-            signed.len() as u64,
-            &served,
+            &described,
+            described.len() as u64,
+            &forged,
             None,
         ));
         let dir = testutil::temp_dir("sync-forged");

@@ -25,7 +25,7 @@ pub fn sha256_of(path: &Path) -> Result<String> {
     let file = fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut hasher = DigestContext::new(&SHA256);
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 64 * 1024];
 
     loop {
         let read = reader

@@ -73,8 +73,7 @@ pub fn write(path: &Path, state: &State) -> Result<()> {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
@@ -134,11 +133,11 @@ mod tests {
         let dir = crate::testutil::temp_dir("state-sequence");
         let path = dir.join("state.json");
 
-        let state = State::with_sequence("a1b2c3d4", Some(1760000000));
+        let state = State::with_sequence("a1b2c3d4", Some(1_760_000_000));
         write(&path, &state).unwrap();
 
         let read_back = read(&path).expect("the state file parses");
-        assert_eq!(read_back.sequence, Some(1760000000));
+        assert_eq!(read_back.sequence, Some(1_760_000_000));
         assert_eq!(read_back, state);
 
         fs::remove_dir_all(&dir).unwrap();

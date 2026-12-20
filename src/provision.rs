@@ -19,7 +19,7 @@ use crate::url;
 /// the service that serves the content and the software.
 pub const KEY_API_BASE: &str = "BRAINMAKER_API_BASE";
 
-/// Base of the OAuth2 routes on the authorisation service.
+/// Base of the `OAuth2` routes on the authorisation service.
 pub const KEY_JWT_ENDPOINT: &str = "SWETSI_JWT_ENDPOINT";
 
 /// Client identifier for the client-credentials grant.

@@ -210,9 +210,10 @@ fn machine_identity() -> (String, Binding) {
         }
     }
 
-    std::env::home_dir()
-        .map(|p| (format!("home:{}", p.display()), Binding::HomePath))
-        .unwrap_or_else(|| ("brainmaker:no-machine-id".to_string(), Binding::None))
+    std::env::home_dir().map_or_else(
+        || ("brainmaker:no-machine-id".to_string(), Binding::None),
+        |p| (format!("home:{}", p.display()), Binding::HomePath),
+    )
 }
 
 /// The machine identity that goes into the file key.
@@ -257,9 +258,8 @@ fn platform_machine_id() -> Option<String> {
 fn platform_machine_id() -> Option<String> {
     // The full path, so that a program named reg earlier on PATH is never
     // the one that answers.
-    let system_root = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let system_root =
+        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let reg = system_root.join("System32").join("reg.exe");
     let output = std::process::Command::new(reg)
         .args([
@@ -307,12 +307,14 @@ pub fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+        #[cfg(unix)]
         restrict_directory(parent)?;
     }
 
     // Write through a temporary file, so a crash never leaves a partial file.
     let temp = temporary_path(path);
     std::fs::write(&temp, bytes).with_context(|| format!("cannot write {}", temp.display()))?;
+    #[cfg(unix)]
     restrict_file(&temp)?;
     std::fs::rename(&temp, path)
         .with_context(|| format!("cannot rename {} to {}", temp.display(), path.display()))?;
@@ -331,16 +333,6 @@ fn restrict_file(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .with_context(|| format!("cannot restrict {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn restrict_directory(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn restrict_file(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

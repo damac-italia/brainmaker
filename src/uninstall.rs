@@ -4,7 +4,7 @@
 //!
 //! # What it removes
 //!
-//! 1. The bridge that `link` wrote into `~/.claude`, and its LaunchAgent, as
+//! 1. The bridge that `link` wrote into `~/.claude`, and its `LaunchAgent`, as
 //!    `unlink` removes them. These go first: a hook or an agent left in place
 //!    would name a program that is gone, and would then fail on every run.
 //! 2. What brainmaker writes under the root: the content, the program copy
@@ -96,7 +96,7 @@ pub enum Notes {
 
 /// The question `uninstall` asks before it removes anything.
 ///
-/// `agents` names the LaunchAgent location, when this run removes one.
+/// `agents` names the `LaunchAgent` location, when this run removes one.
 pub fn question(root: &Path, claude: &Path, agents: Option<&Agents>) -> String {
     let agent = agents
         .map(|agents| format!("  - the hourly LaunchAgent {}\n", agents.plist().display()))
@@ -290,8 +290,20 @@ fn remove_root(
         }
     }
 
+    remove_empty_dirs(root, bin, &confidential, report, log)
+}
+
+/// Removes the directories that are now empty, and reports what happened to
+/// the root.
+fn remove_empty_dirs(
+    root: &Path,
+    bin: &Path,
+    confidential: &Path,
+    report: &mut Report,
+    log: &dyn Fn(&str),
+) -> Result<()> {
     remove_if_empty(bin)?;
-    remove_if_empty(&confidential)?;
+    remove_if_empty(confidential)?;
     let target = fs::read_link(root).ok();
     let left = remove_if_empty(root)?;
     if left.is_empty() {

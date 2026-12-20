@@ -231,6 +231,7 @@ pub fn apply(config: &Config, latest: &str, build: &Build, log: &dyn Fn(&str)) -
         crate::digest::check_matches(&actual_sum, &expected_sum, "the manifest")?;
         log("The SHA-256 matches the manifest.");
 
+        #[cfg(unix)]
         set_executable(&staged)?;
         verify_runs(&staged, latest)?;
         log(&format!("The new binary reports version {latest}."));
@@ -340,11 +341,6 @@ fn set_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("cannot make {} executable", path.display()))
-}
-
-#[cfg(not(unix))]
-fn set_executable(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 /// Runs the staged binary with `--version` and checks what it reports.

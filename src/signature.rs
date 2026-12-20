@@ -157,7 +157,7 @@ fn trusted(compiled: &[&str]) -> Vec<String> {
     if let Some(keys) = TEST_KEYS.with(|slot| slot.borrow().clone()) {
         return keys;
     }
-    compiled.iter().map(|key| key.to_string()).collect()
+    compiled.iter().map(ToString::to_string).collect()
 }
 
 /// Checks `signature` against `payload`, using the software keys.
@@ -180,7 +180,7 @@ fn trusted_for_removal() -> Vec<String> {
     if let Some(keys) = TEST_REMOVAL_KEYS.with(|slot| slot.borrow().clone()) {
         return keys;
     }
-    REMOVAL_KEYS.iter().map(|key| key.to_string()).collect()
+    REMOVAL_KEYS.iter().map(ToString::to_string).collect()
 }
 
 /// Checks `signature` against `payload`, using the removal keys.

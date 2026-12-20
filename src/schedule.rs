@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The macOS LaunchAgent that keeps the content and the binary current between
+//! The macOS `LaunchAgent` that keeps the content and the binary current between
 //! Claude sessions.
 //!
 //! # Why this exists
@@ -928,8 +928,13 @@ mod tests {
 
     #[test]
     fn cuts_a_log_at_the_start_of_a_line() {
+        use std::fmt::Write as _;
+
         // Twenty lines of ten bytes each.
-        let log: String = (0..20).map(|n| format!("run {n:02} ok\n")).collect();
+        let mut log = String::new();
+        for n in 0..20 {
+            let _ = writeln!(log, "run {n:02} ok");
+        }
         assert_eq!(log.len(), 200);
 
         // Whatever the size, the result is the end of the log, it fits, and it

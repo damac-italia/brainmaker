@@ -51,7 +51,7 @@ use crate::remote;
 pub const KINDS: [&str; 4] = ["fact", "decision", "anomaly", "question"];
 
 /// How long a file must stay unchanged before push sends it.
-pub const SETTLE_TIME: Duration = Duration::from_secs(60);
+pub const SETTLE_TIME: Duration = Duration::from_mins(1);
 
 /// Longest part of a note name after its date, before `.md`.
 const MAX_SLUG_LEN: usize = 100;
@@ -204,7 +204,7 @@ fn parse_frontmatter(text: &str) -> Result<Note, Broken> {
             break;
         }
         match classify(line) {
-            Line::Ignored => continue,
+            Line::Ignored => {}
             Line::Other => {
                 // Line 1 is the opening ---, so the first line here is line 2.
                 return Err(shape(format!(
@@ -374,10 +374,10 @@ fn notes_in(dir: &Path) -> Vec<(String, PathBuf)> {
         return Vec::new();
     };
     let mut found: Vec<(String, PathBuf)> = entries
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_string();
-            if name.starts_with('.') || !name.ends_with(".md") {
+            if name.starts_with('.') || name.strip_suffix(".md").is_none() {
                 return None;
             }
             // symlink_metadata, so a link to a directory is still a note
@@ -419,7 +419,7 @@ pub fn ignored_count(config: &Config, limit: usize) -> usize {
             continue;
         };
         let ours = meta.is_dir() && own.contains(&entry.path());
-        let note = !meta.is_dir() && name.is_some_and(|name| name.ends_with(".md"));
+        let note = !meta.is_dir() && name.is_some_and(|name| name.strip_suffix(".md").is_some());
         if ours || note {
             continue;
         }
@@ -452,8 +452,7 @@ pub fn sent_count(config: &Config, limit: usize) -> usize {
 pub fn report_headers(config: &Config) -> Vec<(&'static str, String)> {
     let installed = crate::state::read(&config.state_file())
         .filter(|_| config.content_dir().is_dir())
-        .map(|state| state.hash)
-        .unwrap_or_else(|| "none".to_string());
+        .map_or_else(|| "none".to_string(), |state| state.hash);
     vec![
         (HEADER_PLATFORM, crate::selfupdate::platform_key()),
         (HEADER_CONTENT, installed),
@@ -479,31 +478,28 @@ pub enum Operator {
 /// so a server older than `whoami` changes nothing.
 pub fn update_operator(config: &Config) -> Result<Operator> {
     let path = config.operator_file();
-    match remote::whoami(config)? {
-        Some(name) => {
-            if !is_slug(&name, MAX_NAME_LEN) {
-                anyhow::bail!(
-                    "the server names the operator {:?}, which is not 1 to {MAX_NAME_LEN} \
-                     lowercase letters, digits, and '-'",
-                    remote::printable(&name)
-                );
-            }
-            let text = format!("{name}\n");
-            if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-                write_atomic(&path, text.as_bytes())?;
-            }
-            Ok(Operator::Named(name))
+    if let Some(name) = remote::whoami(config)? {
+        if !is_slug(&name, MAX_NAME_LEN) {
+            anyhow::bail!(
+                "the server names the operator {:?}, which is not 1 to {MAX_NAME_LEN} \
+                 lowercase letters, digits, and '-'",
+                remote::printable(&name)
+            );
         }
-        None => {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("cannot remove {}", path.display()));
-                }
-            }
-            Ok(Operator::Unnamed)
+        let text = format!("{name}\n");
+        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            write_atomic(&path, text.as_bytes())?;
         }
+        Ok(Operator::Named(name))
+    } else {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
+            }
+        }
+        Ok(Operator::Unnamed)
     }
 }
 
@@ -869,8 +865,7 @@ fn write_push_state(config: &Config, notes: usize) -> Result<()> {
     let state = PushState {
         last_push_at_unix: SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
+            .map_or(0, |d| d.as_secs()),
         last_push_notes: notes as u64,
     };
     let text = serde_json::to_string_pretty(&state).context("cannot serialize the push state")?;
@@ -1048,7 +1043,7 @@ mod tests {
     }
 
     fn old() -> Duration {
-        Duration::from_secs(120)
+        Duration::from_mins(2)
     }
 
     /// A token route for each scope, and `routes` after them.
@@ -1115,7 +1110,7 @@ mod tests {
             &config,
             "2026-09-29-b.md",
             NOTE.as_bytes(),
-            Duration::from_secs(600),
+            Duration::from_mins(10),
         );
 
         let pushed = push(&config, &quiet).unwrap();
@@ -1216,7 +1211,10 @@ mod tests {
         let (dir, config) = config_for(&server, "outbox-local-rule");
         write_note(&config, "2026-09-30-Note.md", NOTE.as_bytes(), old());
         write_note(&config, "2026-09-30-bad.md", b"no frontmatter", old());
-        let big = format!("{NOTE}{}", "x".repeat(MAX_NOTE_BYTES as usize));
+        let big = format!(
+            "{NOTE}{}",
+            "x".repeat(usize::try_from(MAX_NOTE_BYTES).unwrap())
+        );
         write_note(&config, "2026-09-30-big.md", big.as_bytes(), old());
         // Not a note at all: ignored.
         write_note(&config, "notes.txt", b"x", old());
@@ -1309,7 +1307,7 @@ mod tests {
                 &config,
                 "2026-09-29-a.md",
                 NOTE.as_bytes(),
-                Duration::from_secs(600),
+                Duration::from_mins(10),
             );
             write_note(&config, "2026-09-30-b.md", NOTE.as_bytes(), old());
 
