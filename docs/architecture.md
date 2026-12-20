@@ -72,15 +72,15 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `diagnostics::state` | The state of this machine, read from its files alone, and the places outside the root where `link` writes. |
 | `link::bridge` | What the bridge to the content directory currently looks like: the hook, the marked block, and the skill links. |
 | `link::briefing` | The marked block in the user's `CLAUDE.md`: writes and removes that block, and refuses a damaged one. |
-| `link::context` | The session context that the hook prints at every session start: names the content files, caps each one, and adds the outbox section. |
+| `link::context` | The session context that the hook prints at every session start: the header, the outbox section with the format of a note and the rejected notes, and the content files, which share the room left under one limit. |
 | `link::files` | Reads and atomic writes of the files that this module manages: a write keeps the mode of the file and follows a symbolic link at its path. |
 | `link::program` | The copy of this binary under the root, and the shell command that names it: the hook and the scheduled agent run that copy. |
 | `link::settings` | The `SessionStart` hook in the user's `settings.json`: adds the hook, finds its entries, and removes it again. |
 | `link::skills` | The symbolic links from the user's Claude configuration to the shipped skills: links them, removes them, and removes a link without touching its target. |
-| `outbox::counts` | The counts and report headers: how many notes wait, how many were rejected, how many were sent, and what `content/latest` reports. |
+| `outbox::counts` | The counts and report headers: how many notes wait, how many were rejected, how many were sent, the rejected notes newest first, and what `content/latest` reports. |
 | `outbox::note` | The note rules: the note name, the frontmatter, and the checks that a note body must pass before push sends it. |
 | `outbox::operator` | The operator file: asks the server which operator this client belongs to, and reads the name back for Claude. |
-| `outbox::push` | Push: sends the notes that the server accepts, refuses local ones, moves each file to `sent/` or `rejected/`, and records the last push. |
+| `outbox::push` | Push: sends the notes that the server accepts, refuses local ones, moves each file to `sent/` or `rejected/`, records the last push, and checks a rejected note again for the session context. |
 | `remote::error` | The errors of the two APIs: a request that failed (`RequestError`), and an answer that this client cannot use (`RemoteError`). |
 
 The `Depends on` column leaves out `serde` and `thiserror`, which nearly every module uses.

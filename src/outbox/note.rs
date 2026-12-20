@@ -9,7 +9,7 @@ use super::operator::MAX_NAME_LEN;
 use super::{KINDS, is_slug};
 
 /// Longest part of a note name after its date, before `.md`.
-const MAX_SLUG_LEN: usize = 100;
+pub const MAX_SLUG_LEN: usize = 100;
 
 /// The UTF-8 byte-order mark, which a note may not start with.
 const BOM: &[u8] = &[0xEF, 0xBB, 0xBF];

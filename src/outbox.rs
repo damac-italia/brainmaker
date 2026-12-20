@@ -50,12 +50,12 @@ mod push;
 #[cfg(test)]
 mod fixtures;
 
-pub use counts::{counts, counts_in, ignored_count, report_headers, sent_count};
-pub use note::{Rule, validate_name};
-pub use operator::{read_operator, update_operator};
+pub use counts::{counts, counts_in, ignored_count, rejected_notes, report_headers, sent_count};
+pub use note::{MAX_SLUG_LEN, Rule, validate_name};
+pub use operator::{MAX_NAME_LEN, read_operator, update_operator};
 #[cfg(test)]
 pub use push::Rejected;
-pub use push::{Pushed, push, read_push_state};
+pub use push::{Fault, Pushed, SETTLE_TIME, fault, push, read_push_state};
 
 /// Why the outbox could not do its work.
 #[derive(Debug, Error)]
