@@ -39,6 +39,14 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the server waits for a client to close after the reply.
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Fails when `shown` holds four characters in a row of `value`.
+pub fn holds_no_part_of(value: &str, shown: &str) {
+    for part in value.as_bytes().windows(4) {
+        let part = std::str::from_utf8(part).unwrap();
+        assert!(!shown.contains(part), "{part:?} is in {shown}");
+    }
+}
+
 /// A fresh, empty directory under the system temporary directory.
 ///
 /// The name holds the tag, the process id, the time in nanoseconds since the

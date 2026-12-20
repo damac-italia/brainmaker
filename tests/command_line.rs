@@ -420,6 +420,66 @@ fn a_configuration_that_does_not_load_prints_what_it_printed_before() {
 }
 
 #[test]
+fn a_file_with_an_unknown_key_prints_a_warning_and_no_part_of_the_line() {
+    // The second half of a secret that wrapped. Its padding makes it a key.
+    const WRAPPED: &str = "kX7vQp2mZr9w=";
+
+    // Runs one command that imports a file with `last` as its last line.
+    let import = |last: &str, server: &str, args: &[&str]| {
+        let machine = Machine::new();
+        machine.install();
+        let file = machine.write(
+            "given.env",
+            format!(
+                "# issued\nBRAINMAKER_API_BASE={CLOSED}\nSWETSI_JWT_ENDPOINT={CLOSED}\n\
+                 SWETSI_CLIENT_ID=the-client-id\nSWETSI_CLIENT_SECRET=first-half\n{last}\n"
+            ),
+        );
+        let path = file.display().to_string();
+        let transcript = run_at(&machine, server, &[args, &["--config", &path]].concat());
+        assert!(!file.exists(), "the import leaves the file");
+        // A system without a machine identifier prints one more warning.
+        let transcript: String = transcript
+            .lines()
+            .filter(|line| !line.contains("this system gives no machine identifier"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        for part in WRAPPED.as_bytes().windows(4) {
+            let part = std::str::from_utf8(part).unwrap();
+            assert!(!transcript.contains(part), "{part:?} is in {transcript}");
+        }
+        (machine, transcript)
+    };
+    let fleet = with_tokens(|target, _| match target {
+        "GET /admin/clients" => (
+            200,
+            r#"{"generated_at":"2026-10-01T10:00:00+02:00","bundle":{},"clients":[]}"#.to_string(),
+        ),
+        _ => no_route(),
+    });
+
+    let (machine, push) = import(WRAPPED, CLOSED, &["push"]);
+    let again = machine.run("", &[], &["push"]);
+    // The hook reads this output, which is the same without the unknown key.
+    let context = machine.run("", &[], &["session-context"]);
+    let (machine, _) = import("", CLOSED, &["push"]);
+    assert_eq!(context, machine.run("", &[], &["session-context"]));
+
+    check(&[
+        ("file with an unknown key", push),
+        ("next run after an unknown key", again),
+        (
+            "file with an unknown key and --quiet",
+            import(WRAPPED, CLOSED, &["push", "--quiet"]).1,
+        ),
+        (
+            "file with an unknown key and --json",
+            import(WRAPPED, &fleet, &["admin", "status", "--json"]).1,
+        ),
+    ]);
+}
+
+#[test]
 fn a_failed_content_check_prints_what_it_printed_before() {
     // One answer to the content check: with nothing installed, and as a
     // notice beside installed content.

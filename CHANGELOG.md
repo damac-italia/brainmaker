@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- The import of a provisioning file now warns about each line whose key this version does not know, by its line number alone, because such a line can be the rest of a client secret that wrapped.
 - Some error messages and some debug output could show a secret. They no longer do. An error about the provisioning file now names the line number or the key, and prints no text of the file; the errors for a base URL and a route print no value either.
 - `sync` now refuses an archive entry that is larger than its declared size, and skips an entry that carries a drive letter inside its path.
 - `sync` and `self-update` now release the run lock as soon as they finish, so a child process that still holds a copy of the file does not keep the lock.
