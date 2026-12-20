@@ -24,8 +24,8 @@ pub struct Stats {
 /// `dest` must not exist, or must be empty. The function applies four checks
 /// against a hostile archive:
 ///
-/// 1. It rejects any entry whose path escapes `dest`, including `..` segments
-///    and absolute paths.
+/// 1. It rejects any entry whose path escapes `dest`, including `..` segments.
+///    An absolute path loses its root and stays inside `dest`.
 /// 2. It rejects symbolic links, which can point outside `dest` after the
 ///    extraction.
 /// 3. It stops any single entry at [`MAX_ENTRY_BYTES`].

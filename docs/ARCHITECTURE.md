@@ -906,7 +906,8 @@ workflow names `musl-gcc` explicitly for both targets rather than relying on the
 `ring` computes SHA-256 as well as the AEAD, HKDF, and Ed25519 operations, so no separate hash
 crate is needed. The home directory comes from `std::env::home_dir`. `zip` builds with the
 `deflate-flate2-zlib-rs` feature alone, which reads deflate and does not build the zopfli
-compressor. HTTP Basic needs one base64 encoding, which `auth::base64` carries in about 20 lines.
+compressor. `ureq` stays below 3.6, because its own TLS feature then builds `aws-lc-rs`, a second
+crypto library beside `ring`. HTTP Basic needs one base64 encoding, which `auth::base64` carries in about 20 lines.
 
 The tradeoff: a few small functions live in this crate rather than in a dependency, and their
 tests live here too.

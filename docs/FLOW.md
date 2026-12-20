@@ -324,7 +324,7 @@ Steps:
    run with a notice, and every note stays.
 8. [`outbox.rs:635`](../src/outbox.rs) orders the notes oldest first, and
    [`outbox.rs:638`](../src/outbox.rs) sends each one through
-   [`remote.rs:366`](../src/remote.rs).
+   [`remote.rs:369`](../src/remote.rs).
 9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/` at [`outbox.rs:650`](../src/outbox.rs).
    The month comes from `received_at`, and [`outbox.rs:798`](../src/outbox.rs) gives `unknown` for
    any other shape. A `400` or a `413` moves it to `rejected/` at
@@ -406,7 +406,7 @@ Steps:
 9. [`diagnostics.rs:830`](../src/diagnostics.rs) writes
    the report from those values, and takes fewer lines until it fits in 64 KiB.
 10. [`diagnostics.rs:895`](../src/diagnostics.rs)
-    sends it through [`remote.rs:417`](../src/remote.rs), with the `sync`
+    sends it through [`remote.rs:420`](../src/remote.rs), with the `sync`
     token of the run and 10 seconds in all.
 11. On a `2xx` answer, [`diagnostics.rs:900`](../src/diagnostics.rs)
     records the newest line that the server holds. On every other answer, and on no answer, the
@@ -674,7 +674,7 @@ Steps:
 5. [`main.rs:305`](../src/main.rs) runs [`admin.rs:1216`](../src/admin.rs). For each client,
    [`removal.rs:247`](../src/removal.rs) signs an order with the time now, and
    [`admin.rs:1229`](../src/admin.rs) sends it with the `outbox:read` token, through
-   [`remote.rs:209`](../src/remote.rs).
+   [`remote.rs:213`](../src/remote.rs).
 6. [`admin.rs:1232`](../src/admin.rs) parses the answer as the removal of that client, with the
    checks that `admin diagnose` applies, and fails when it holds no order. The run stops at the
    first client that the server refuses. The orders before it are stored, and the next run finds
@@ -714,8 +714,8 @@ sequenceDiagram
 
 Steps:
 
-1. [`remote.rs:117`](../src/remote.rs) takes a `410` answer to the content check apart from every
-   other status, and reads its body once. [`remote.rs:126`](../src/remote.rs) looks for a
+1. [`remote.rs:121`](../src/remote.rs) takes a `410` answer to the content check apart from every
+   other status, and reads its body once. [`remote.rs:130`](../src/remote.rs) looks for a
    `removal` object in it. With none, the answer is an error like any other status.
 2. [`removal.rs:159`](../src/removal.rs) checks the signature over the payload bytes against
    `signature::REMOVAL_KEYS`, before anything parses the payload. A failure carries the cause
@@ -743,7 +743,7 @@ Steps:
 9. [`removal.rs:372`](../src/removal.rs) sends the removal report through
    [`removal.rs:443`](../src/removal.rs): the outcome, whether the root stays, and the count of
    notes that were never sent. It goes only when the run received a `sync` token, with that token,
-   to [`remote.rs:427`](../src/remote.rs). Nothing reads the answer.
+   to [`remote.rs:430`](../src/remote.rs). Nothing reads the answer.
 10. [`removal.rs:374`](../src/removal.rs) returns an error when the removal stopped part-way, after
     the report said `failed`. The hourly agent of a Mac is then still there, and its next run
     tries again.

@@ -283,8 +283,9 @@ either a URL or a file name. That excludes `/`, `.`, `..`, `%`, and `?`.
 
 The archive arrives over the network, so `archive::extract` applies five controls:
 
-1. It rejects any entry whose path escapes the destination, which covers `..` segments and absolute
-   paths.
+1. It rejects any entry whose path escapes the destination, which covers `..` segments and a drive
+   letter inside a path. An absolute path loses its root, so its file lands inside the destination.
+   On Windows, it also rejects a name that Windows reserves or cannot store.
 2. It rejects symbolic links, which can point outside the destination after the extraction.
 3. It discards the setuid bit, the setgid bit, the sticky bit, the group-write bit, and the
    other-write bit from every extracted file, and always keeps the owner able to read and write.
@@ -562,22 +563,27 @@ every person who received it.
 | Replacement binary | 128 MiB |
 
 Every cap reads one byte past the limit, so an oversized body fails rather than being silently
-truncated. The caps are constants in [`src/config.rs`](../src/config.rs).
+truncated. A cap on a response counts the bytes after a compressed body is expanded. The caps are
+constants in [`src/config.rs`](../src/config.rs).
 
 ## Dependency policy
 
 | Crate | Requirement | Role |
 |---|---|---|
-| `anyhow` | 1.0.104 | Error context |
-| `ring` | 0.17 | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
-| `serde`, `serde_json` | 1.0.229, 1.0.151 | Manifest, state, and `settings.json` parsing; `serde_json` with `preserve_order` |
-| `ureq` | 3.3.0 | HTTP client |
-| `zip` | 8.6.0 | Archive extraction, `deflate-flate2-zlib-rs` only, which reads and does not build a second compressor, default features off |
+| `anyhow` | 1.0.105 | Error context |
+| `ring` | 0.17.14 | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
+| `serde`, `serde_json` | 1.0.230, 1.0.157 | Manifest, state, and `settings.json` parsing; `serde_json` with `preserve_order` |
+| `ureq` | ~3.5.2 | HTTP client, with TLS through `ring` |
+| `zip` | 9.10.0 | Archive extraction, `deflate-flate2-zlib-rs` only, which reads and does not build a second compressor, default features off |
 
 The requirement column is the one in `Cargo.toml`. The release workflow runs
 `cargo build --release --locked`, so a release builds the versions in the committed `Cargo.lock`,
 which a Dependabot bump can raise inside a requirement without changing it. Adding a dependency
 therefore requires a lock-file commit and a review. `Cargo.toml` declares `rust-version = "1.89"`.
+
+`ureq` is held below 3.6. From that version on, its `rustls` feature builds `aws-lc-rs`, and no
+feature of `ureq` selects `ring`. To raise it and keep `ring`, name `rustls` as a direct dependency
+with its `ring` feature, and give its provider to the agent.
 
 The `dependency-review` workflow blocks a pull request that adds a dependency with a high-severity
 advisory. Dependabot raises weekly updates for Cargo and for GitHub Actions.
