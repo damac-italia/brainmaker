@@ -150,6 +150,10 @@ pub enum TokenError {
     Body(#[source] ureq::Error),
     #[error("the token endpoint did not return the expected JSON object")]
     Shape(#[source] serde_json::Error),
+    /// The body is one JSON string. It can be the token itself, so the error
+    /// of the parser, which quotes the string, stays out.
+    #[error("the token endpoint did not return the expected JSON object: it returned a string")]
+    BareString,
     #[error("the token endpoint returned the token type {kind:?}, and brainmaker sends Bearer")]
     TokenType { kind: String },
     #[error("the token endpoint returned an empty access_token")]
@@ -168,8 +172,9 @@ pub fn appended(message: Option<&str>) -> String {
     message.map_or_else(String::new, |message| format!(": {message}"))
 }
 
-/// Body of a successful `POST {jwt_endpoint}/oauth2/token`.
-#[derive(Debug, Deserialize)]
+/// Body of a successful `POST {jwt_endpoint}/oauth2/token`. It holds the
+/// token, so it has no [`std::fmt::Debug`] output.
+#[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
     /// Seconds until the server expires the token.
@@ -329,7 +334,13 @@ fn request_token(
         return Err(reject(status.as_u16(), &body, scope));
     }
 
-    let parsed: TokenResponse = serde_json::from_str(&body).map_err(TokenError::Shape)?;
+    let parsed: TokenResponse = serde_json::from_str(&body).map_err(|error| {
+        if body.trim_start().starts_with('"') {
+            TokenError::BareString
+        } else {
+            TokenError::Shape(error)
+        }
+    })?;
 
     if let Some(kind) = parsed.token_type
         && !kind.eq_ignore_ascii_case("bearer")
@@ -642,6 +653,24 @@ mod tests {
 
         let text = chain(&error);
         assert!(text.contains("token type"), "got {text}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_token_that_comes_as_a_bare_string_reaches_no_error() {
+        let server = serving_token(200, " \"the-bare-token\"");
+        let dir = temp_dir("auth-bare-string");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let error = bearer(&config, SCOPE_SYNC).unwrap_err();
+
+        let text = chain(&error);
+        assert!(text.ends_with("it returned a string"), "got {text}");
+        assert!(
+            !format!("{text} {error:?}").contains("the-bare-token"),
+            "the error holds the token"
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

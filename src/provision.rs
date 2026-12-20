@@ -180,9 +180,18 @@ const MAX_BYTES: u64 = 64 * 1024;
 ///
 /// Unknown keys are kept, so a file written for a later version survives a
 /// round trip through the sealed store.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The settings hold the client secret, so their [`std::fmt::Debug`] output
+/// names the keys alone.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     values: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.values.keys()).finish()
+    }
 }
 
 impl Settings {
@@ -526,6 +535,17 @@ mod tests {
             parse("BRAINMAKER_API_BASE=https://api.example.test/v1\nSWETSI_CLIENT_SECRET=abc\n")
                 .unwrap();
         assert_eq!(parse(&settings.to_text()).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_settings_debug_output_never_shows_a_value() {
+        let settings = parse("SWETSI_CLIENT_ID=the-id\nSWETSI_CLIENT_SECRET=the-secret\n").unwrap();
+        let shown = format!("{settings:?}");
+        assert!(shown.contains(KEY_CLIENT_SECRET), "got {shown}");
+        assert!(
+            !shown.contains("the-id") && !shown.contains("the-secret"),
+            "the debug output shows a value"
+        );
     }
 
     #[test]

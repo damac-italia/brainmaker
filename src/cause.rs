@@ -256,6 +256,7 @@ fn token(reason: &TokenError) -> Failure {
         | TokenError::Transport(_)
         | TokenError::Body(_) => Failure::new(Cause::Unreachable),
         TokenError::Shape(_)
+        | TokenError::BareString
         | TokenError::TokenType { .. }
         | TokenError::Empty
         | TokenError::TooLong { .. }
