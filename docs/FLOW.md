@@ -5,14 +5,14 @@ push of the outbox, the diagnostic report, the `self-update` command, `link` wit
 the `uninstall` command, the removal order, and the admin commands. `status` reuses
 the first two paths and then reads both remote endpoints without writing anything. Because it
 writes nothing, an endpoint it cannot reach becomes a value it prints rather than a reason to exit:
-[`main.rs:588`](../src/main.rs) prints `latest    <unknown>` and `state     cannot check: <reason>`.
-A removal order is a value too: [`main.rs:568`](../src/main.rs) prints that the order waits, and
+[`main.rs:602`](../src/main.rs) prints `latest    <unknown>` and `state     cannot check: <reason>`.
+A removal order is a value too: [`main.rs:582`](../src/main.rs) prints that the order waits, and
 `status` removes nothing.
 
 ## Settings load
 
 Every command but `uninstall` starts here. `Config::load` runs before the dispatch in
-[`main.rs:115`](../src/main.rs).
+[`main.rs:116`](../src/main.rs).
 
 ```mermaid
 sequenceDiagram
@@ -43,41 +43,41 @@ sequenceDiagram
 
 Steps:
 
-1. [`config.rs:464`](../src/config.rs) resolves the root through
+1. [`config.rs:538`](../src/config.rs) resolves the root through
    [`config.rs:304`](../src/config.rs): `--dir` made absolute, else `~/.brainmaker`.
 2. [`provision.rs:348`](../src/provision.rs) searches up to four locations in order and returns the
    first hit. A `--config` or `$BRAINMAKER_CONFIG` path that is not a file fails the run. The fourth
    location, the working directory, is searched only while `config.enc` does not yet exist.
-3. On a hit, [`config.rs:471`](../src/config.rs) reads the file, and
-   [`config.rs:472`](../src/config.rs) checks the credential values and the ten routes through
+3. On a hit, [`config.rs:465`](../src/config.rs) reads the file, and
+   [`config.rs:466`](../src/config.rs) checks the credential values and the ten routes through
    [`config.rs:279`](../src/config.rs). A file that fails here changes nothing: the previous store
    and the file itself stay in place.
-4. [`config.rs:474`](../src/config.rs) seals the parsed settings, and
-   [`config.rs:475`](../src/config.rs) writes `confidential/config.enc` with mode `0600` inside a
+4. [`config.rs:468`](../src/config.rs) seals the parsed settings, and
+   [`config.rs:469`](../src/config.rs) writes `confidential/config.enc` with mode `0600` inside a
    `0700` directory.
-5. [`config.rs:481`](../src/config.rs) logs a warning when the system gives no machine identifier,
+5. [`config.rs:475`](../src/config.rs) logs a warning when the system gives no machine identifier,
    because the store is then bound to the home directory path or to nothing.
-6. [`config.rs:493`](../src/config.rs) removes the plain file. A failed removal logs a warning and
+6. [`config.rs:492`](../src/config.rs) removes the plain file. A failed removal logs a warning and
    the run continues, because the settings are already stored.
-7. With no hit and an existing store, [`config.rs:522`](../src/config.rs) decrypts it. A store from
+7. With no hit and an existing store, [`config.rs:516`](../src/config.rs) decrypts it. A store from
    another machine or another build fails here with a message that tells you to reimport.
-8. [`config.rs:536`](../src/config.rs) lets `BRAINMAKER_API_BASE`, `SWETSI_JWT_ENDPOINT`,
+8. [`config.rs:550`](../src/config.rs) lets `BRAINMAKER_API_BASE`, `SWETSI_JWT_ENDPOINT`,
    `SWETSI_CLIENT_ID`, and `SWETSI_CLIENT_SECRET` override the stored values, and
-   [`config.rs:547`](../src/config.rs) lets `--url` override the base URL again.
-9. [`config.rs:551`](../src/config.rs) and [`config.rs:563`](../src/config.rs) fail when no source
+   [`config.rs:561`](../src/config.rs) lets `--url` override the base URL again.
+9. [`config.rs:565`](../src/config.rs) and [`config.rs:577`](../src/config.rs) fail when no source
    supplied a base URL.
-10. [`config.rs:571`](../src/config.rs) fails when the base URL is not `https://`, unless its host
+10. [`config.rs:585`](../src/config.rs) fails when the base URL is not `https://`, unless its host
     is this machine.
-11. [`config.rs:575`](../src/config.rs) checks the merged credential set. Three keys, or none of
+11. [`config.rs:589`](../src/config.rs) checks the merged credential set. Three keys, or none of
     them, passes. Any other count fails and names the missing keys. A configuration that still
     carries `SWETSI_TOKEN` and none of the three fails here.
-12. [`config.rs:587`](../src/config.rs) builds the `Credentials`. It applies the TLS rule to
+12. [`config.rs:601`](../src/config.rs) builds the `Credentials`. It applies the TLS rule to
     `SWETSI_JWT_ENDPOINT`, and it refuses a credential value that cannot go into a header.
-13. [`config.rs:594`](../src/config.rs) reads the ten routes, and the environment overrides one
+13. [`config.rs:608`](../src/config.rs) reads the ten routes, and the environment overrides one
     route at a time. Each absent key takes its default. A route that holds `://`, a `..` segment,
     or a space fails here, because it would leave the base URL.
 
-[`config.rs:531`](../src/config.rs) runs before steps 8 to 13 and fails when a configuration still
+[`config.rs:545`](../src/config.rs) runs before steps 8 to 13 and fails when a configuration still
 carries a key under its old name, such as `SWETSI_API_BASE`.
 
 ## Access token
@@ -118,13 +118,13 @@ Steps:
 1. [`auth.rs:199`](../src/auth.rs) returns `Ok(None)` when no credential is configured. The request
    then carries no `Authorization` header.
 2. [`auth.rs:203`](../src/auth.rs) returns the cached token for the scope while it stays usable.
-3. [`auth.rs:259`](../src/auth.rs) posts `grant_type=client_credentials&scope=<scope>` with HTTP
-   Basic, and [`auth.rs:268`](../src/auth.rs) reads the response body up to 64 KiB. An answer of 400
+3. [`auth.rs:258`](../src/auth.rs) posts `grant_type=client_credentials&scope=<scope>` with HTTP
+   Basic, and [`auth.rs:267`](../src/auth.rs) reads the response body up to 64 KiB. An answer of 400
    or 401 whose `error` is `invalid_scope` becomes `InvalidScope` at
-   [`auth.rs:322`](../src/auth.rs), which a caller can tell apart from every other failure.
-4. [`auth.rs:279`](../src/auth.rs) refuses a `token_type` other than `Bearer`, in any case. A
+   [`auth.rs:321`](../src/auth.rs), which a caller can tell apart from every other failure.
+4. [`auth.rs:278`](../src/auth.rs) refuses a `token_type` other than `Bearer`, in any case. A
    response with no `token_type` passes.
-5. [`auth.rs:298`](../src/auth.rs) refuses a token that is empty, longer than 8192 bytes, or holds
+5. [`auth.rs:297`](../src/auth.rs) refuses a token that is empty, longer than 8192 bytes, or holds
    a character outside printable ASCII.
 6. [`auth.rs:239`](../src/auth.rs) computes how long the client uses the token: `expires_in`, or
    600 seconds when the response has none, cut to at most one hour, less 30 seconds.
@@ -222,15 +222,15 @@ Steps:
     alike.
 16. [`sync.rs:257`](../src/sync.rs) writes `state.json` with the hash and the sequence, only after
     the swap succeeded. The lock is released when `sync` returns.
-17. [`main.rs:326`](../src/main.rs) keeps the result of the content step. When it is a removal
-    order, [`main.rs:327`](../src/main.rs) obeys it and ends the run there. Otherwise
-    [`main.rs:334`](../src/main.rs) runs the outbox
+17. [`main.rs:331`](../src/main.rs) keeps the result of the content step. When it is a removal
+    order, [`main.rs:332`](../src/main.rs) obeys it and ends the run there. Otherwise
+    [`main.rs:339`](../src/main.rs) runs the outbox
     steps, which [Push](#push) describes.
-    [`main.rs:335`](../src/main.rs) then writes the lines of this
+    [`main.rs:340`](../src/main.rs) then writes the lines of this
     run to the run log, and sends the diagnostic report when one is due, which
     [Diagnostic report](#diagnostic-report) describes. Only then does
-    [`main.rs:336`](../src/main.rs) return a content error.
-18. [`main.rs:337`](../src/main.rs) runs the software check unless `--no-update-check` was given.
+    [`main.rs:341`](../src/main.rs) return a content error.
+18. [`main.rs:342`](../src/main.rs) runs the software check unless `--no-update-check` was given.
 
 ### The swap and its rollback
 
@@ -298,45 +298,45 @@ sequenceDiagram
 
 Steps:
 
-1. [`main.rs:398`](../src/main.rs) creates `outbox/` with mode `0700` through
+1. [`main.rs:403`](../src/main.rs) creates `outbox/` with mode `0700` through
    [`outbox.rs:331`](../src/outbox.rs), because a Mac that linked before the outbox existed never
    runs `link` again.
-2. [`main.rs:401`](../src/main.rs) stops the steps when this run received no `sync` token. The
+2. [`main.rs:406`](../src/main.rs) stops the steps when this run received no `sync` token. The
    issuer then did not answer, and a further request would only wait.
-3. [`main.rs:404`](../src/main.rs) asks `whoami`.
-   [`outbox.rs:480`](../src/outbox.rs) writes a name
+3. [`main.rs:409`](../src/main.rs) asks `whoami`.
+   [`outbox.rs:479`](../src/outbox.rs) writes a name
    that matches the operator rule to `operator`, and deletes the file on `null`. A failure prints a
    notice and leaves the file.
-4. [`main.rs:411`](../src/main.rs) runs the push.
-   [`outbox.rs:593`](../src/outbox.rs) takes
+4. [`main.rs:416`](../src/main.rs) runs the push.
+   [`outbox.rs:589`](../src/outbox.rs) takes
    `.outbox.lock` without waiting, and a run that finds it held sends nothing.
-5. [`outbox.rs:600`](../src/outbox.rs) checks each `.md` entry through
-   [`outbox.rs:696`](../src/outbox.rs). A symbolic link, and anything that is not a regular file,
-   is refused at [`outbox.rs:704`](../src/outbox.rs). A file that changed in the last 60 seconds
-   waits, at [`outbox.rs:718`](../src/outbox.rs). Then the name rule, the 64 KiB cap, and the
-   frontmatter rules apply, and [`outbox.rs:770`](../src/outbox.rs) refuses a file that is not the
+5. [`outbox.rs:596`](../src/outbox.rs) checks each `.md` entry through
+   [`outbox.rs:692`](../src/outbox.rs). A symbolic link, and anything that is not a regular file,
+   is refused at [`outbox.rs:700`](../src/outbox.rs). A file that changed in the last 60 seconds
+   waits, at [`outbox.rs:714`](../src/outbox.rs). Then the name rule, the 64 KiB cap, and the
+   frontmatter rules apply, and [`outbox.rs:766`](../src/outbox.rs) refuses a file that is not the
    file that was checked. A refused file moves to `rejected/` through
-   [`outbox.rs:836`](../src/outbox.rs), beside its reason. Each refusal also names its rule as one
+   [`outbox.rs:832`](../src/outbox.rs), beside its reason. Each refusal also names its rule as one
    word of [`outbox.rs:82`](../src/outbox.rs), which is all that the run log keeps
    of it.
-6. [`outbox.rs:612`](../src/outbox.rs) returns when no note is ready, before any request.
-7. [`outbox.rs:616`](../src/outbox.rs) asks for an `outbox:write` token. `InvalidScope` stops the
+6. [`outbox.rs:608`](../src/outbox.rs) returns when no note is ready, before any request.
+7. [`outbox.rs:612`](../src/outbox.rs) asks for an `outbox:write` token. `InvalidScope` stops the
    run with a notice, and every note stays.
-8. [`outbox.rs:635`](../src/outbox.rs) orders the notes oldest first, and
-   [`outbox.rs:638`](../src/outbox.rs) sends each one through
-   [`remote.rs:369`](../src/remote.rs).
-9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/` at [`outbox.rs:650`](../src/outbox.rs).
-   The month comes from `received_at`, and [`outbox.rs:798`](../src/outbox.rs) gives `unknown` for
+8. [`outbox.rs:631`](../src/outbox.rs) orders the notes oldest first, and
+   [`outbox.rs:634`](../src/outbox.rs) sends each one through
+   [`remote.rs:370`](../src/remote.rs).
+9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/` at [`outbox.rs:646`](../src/outbox.rs).
+   The month comes from `received_at`, and [`outbox.rs:794`](../src/outbox.rs) gives `unknown` for
    any other shape. A `400` or a `413` moves it to `rejected/` at
-   [`outbox.rs:659`](../src/outbox.rs). Every other answer, and a failure to reach the server,
-   keeps it and stops the run at [`outbox.rs:674`](../src/outbox.rs).
-10. [`outbox.rs:852`](../src/outbox.rs) adds `-2`, `-3`, and so on to a name that is taken.
-11. [`outbox.rs:690`](../src/outbox.rs) writes `push.json` when the run sent a note. The lock is
+   [`outbox.rs:655`](../src/outbox.rs). Every other answer, and a failure to reach the server,
+   keeps it and stops the run at [`outbox.rs:670`](../src/outbox.rs).
+10. [`outbox.rs:848`](../src/outbox.rs) adds `-2`, `-3`, and so on to a name that is taken.
+11. [`outbox.rs:686`](../src/outbox.rs) writes `push.json` when the run sent a note. The lock is
     released when `push` returns.
 
 Under `sync`, each failure of these steps prints one `notice:` line, which `--quiet` hides, and the
 exit code stays as the content step decided. `push` alone exits 1 at
-[`main.rs:497`](../src/main.rs) when a note had to stay.
+[`main.rs:502`](../src/main.rs) when a note had to stay.
 
 ## Diagnostic report
 
@@ -369,49 +369,49 @@ sequenceDiagram
 Steps:
 
 1. Each step of a command gives its result to a `Run`.
-   [`diagnostics.rs:428`](../src/diagnostics.rs)
+   [`diagnostics.rs:426`](../src/diagnostics.rs)
    turns the content step into one line, and
-   [`diagnostics.rs:456`](../src/diagnostics.rs)
+   [`diagnostics.rs:454`](../src/diagnostics.rs)
    turns the push into one line for the notes sent, one for each rule that a note broke, one for
    the notes that wait, and one for a stop. A failure enters a line as the word that
    [`cause.rs:91`](../src/cause.rs) reads from the
    error, never as its text.
-2. [`main.rs:432`](../src/main.rs) saves the run.
-   [`diagnostics.rs:518`](../src/diagnostics.rs) refuses a
+2. [`main.rs:437`](../src/main.rs) saves the run.
+   [`diagnostics.rs:516`](../src/diagnostics.rs) refuses a
    log that is not a regular file, and appends the lines in one write.
-   [`diagnostics.rs:541`](../src/diagnostics.rs) cuts a log of more than 256 KiB
+   [`diagnostics.rs:539`](../src/diagnostics.rs) cuts a log of more than 256 KiB
    to its newest 128 KiB, at the start of a line.
-3. [`diagnostics.rs:870`](../src/diagnostics.rs) stops
+3. [`diagnostics.rs:874`](../src/diagnostics.rs) stops
    when this run received no `sync` token: the issuer did not answer, so no request is made.
-4. [`diagnostics.rs:874`](../src/diagnostics.rs)
+4. [`diagnostics.rs:878`](../src/diagnostics.rs)
    stops when the last try is younger than 30 minutes. A `link` or an `unlink` that worked cuts
-   that wait to 90 seconds through [`diagnostics.rs:809`](../src/diagnostics.rs),
+   that wait to 90 seconds through [`diagnostics.rs:813`](../src/diagnostics.rs),
    so a `sync` soon after it reports what it changed.
-5. [`diagnostics.rs:877`](../src/diagnostics.rs)
+5. [`diagnostics.rs:881`](../src/diagnostics.rs)
    takes `.diagnostics.lock` without waiting. A run that finds it held sends nothing.
-6. [`diagnostics.rs:570`](../src/diagnostics.rs) reads the
-   run log. [`diagnostics.rs:571`](../src/diagnostics.rs)
+6. [`diagnostics.rs:568`](../src/diagnostics.rs) reads the
+   run log. [`diagnostics.rs:569`](../src/diagnostics.rs)
    refuses a symbolic link and anything that is not a regular file.
-   [`diagnostics.rs:594`](../src/diagnostics.rs)
+   [`diagnostics.rs:592`](../src/diagnostics.rs)
    keeps a line only when it parses as an event, and
-   [`diagnostics.rs:337`](../src/diagnostics.rs) checks every value
+   [`diagnostics.rs:336`](../src/diagnostics.rs) checks every value
    of it.
-7. [`diagnostics.rs:604`](../src/diagnostics.rs)
+7. [`diagnostics.rs:602`](../src/diagnostics.rs)
    takes the lines after the last one that the server holds, the oldest first, and 200 at most.
-8. [`diagnostics.rs:715`](../src/diagnostics.rs) reads the
-   state from local files. [`link.rs:937`](../src/link.rs)
+8. [`diagnostics.rs:713`](../src/diagnostics.rs) reads the
+   state from local files. [`link.rs:935`](../src/link.rs)
    reads which pieces of the bridge are in `~/.claude`, and changes nothing there.
    [`outbox.rs:404`](../src/outbox.rs) counts the entries in the outbox that
    push does not read as a note, such as a file with another ending than `.md`, or a folder.
-9. [`diagnostics.rs:830`](../src/diagnostics.rs) writes
+9. [`diagnostics.rs:834`](../src/diagnostics.rs) writes
    the report from those values, and takes fewer lines until it fits in 64 KiB.
-10. [`diagnostics.rs:895`](../src/diagnostics.rs)
-    sends it through [`remote.rs:420`](../src/remote.rs), with the `sync`
+10. [`diagnostics.rs:899`](../src/diagnostics.rs)
+    sends it through [`remote.rs:421`](../src/remote.rs), with the `sync`
     token of the run and 10 seconds in all.
-11. On a `2xx` answer, [`diagnostics.rs:900`](../src/diagnostics.rs)
+11. On a `2xx` answer, [`diagnostics.rs:904`](../src/diagnostics.rs)
     records the newest line that the server holds. On every other answer, and on no answer, the
     lines stay for the next report.
-    [`diagnostics.rs:903`](../src/diagnostics.rs) writes
+    [`diagnostics.rs:907`](../src/diagnostics.rs) writes
     `diagnostics.json` in both cases, so the next try waits 30 minutes too.
 
 No step here prints a failure or returns one. `sync` prints one line when the server stored the
@@ -475,16 +475,16 @@ Steps:
 12. [`selfupdate.rs:227`](../src/selfupdate.rs) downloads to `.brainmaker-update-<pid>`, stopping at
     128 MiB.
 13. [`selfupdate.rs:231`](../src/selfupdate.rs) compares the streamed SHA-256 with the manifest.
-14. [`selfupdate.rs:235`](../src/selfupdate.rs) runs the staged file with `--version`, and
-    [`selfupdate.rs:392`](../src/selfupdate.rs) requires the trimmed output to be exactly
+14. [`selfupdate.rs:236`](../src/selfupdate.rs) runs the staged file with `--version`, and
+    [`selfupdate.rs:388`](../src/selfupdate.rs) requires the trimmed output to be exactly
     `brainmaker <version>`. This catches a build for the wrong architecture and a manifest that
     points at the wrong file.
-15. [`selfupdate.rs:238`](../src/selfupdate.rs) renames the running binary to `.brainmaker-old`,
+15. [`selfupdate.rs:239`](../src/selfupdate.rs) renames the running binary to `.brainmaker-old`,
     then renames the staged file into place. A failure on the second rename restores the old
     binary. A running process keeps its open image, so the swap is safe while `brainmaker` runs.
-16. [`selfupdate.rs:241`](../src/selfupdate.rs) removes the staged file on failure, and removes the
+16. [`selfupdate.rs:242`](../src/selfupdate.rs) removes the staged file on failure, and removes the
     backup either way.
-17. [`selfupdate.rs:248`](../src/selfupdate.rs) replaces `<root>/bin/brainmaker` as well, when that
+17. [`selfupdate.rs:249`](../src/selfupdate.rs) replaces `<root>/bin/brainmaker` as well, when that
     file exists and is not the file that ran. `link::same_file` decides that by canonical
     path. The `SessionStart` hook runs that copy, so an update that skipped it would leave every
     session on the old version.
@@ -524,7 +524,7 @@ sequenceDiagram
 
 Steps:
 
-1. [`main.rs:124`](../src/main.rs) resolves the agent location through
+1. [`main.rs:128`](../src/main.rs) resolves the agent location through
    [`schedule.rs:63`](../src/schedule.rs). `--agent-dir` names a directory that is never loaded.
    Without it, [`schedule.rs:67`](../src/schedule.rs) returns no agent on a system other than
    macOS, or when `--claude-dir` was given.
@@ -544,13 +544,13 @@ Steps:
    `0700`.
 5. [`link.rs:174`](../src/link.rs) links the skills, and
    [`link.rs:175`](../src/link.rs) copies the program under the root.
-6. [`link.rs:176`](../src/link.rs) builds the command prefix. [`link.rs:593`](../src/link.rs)
+6. [`link.rs:176`](../src/link.rs) builds the command prefix. [`link.rs:591`](../src/link.rs)
    writes each path as one double-quoted shell word, puts a backslash before `$`, the backtick,
    `"`, and `\`, and refuses a path that holds a control character.
 7. [`link.rs:177`](../src/link.rs) writes the hook into `settings.json`, and
    [`link.rs:178`](../src/link.rs) writes the block into `CLAUDE.md`. A file that exists but cannot
    be read as text fails the run and stays as it is. A `CLAUDE.md` whose markers are not one start
-   followed by one end fails the run too. [`link.rs:680`](../src/link.rs) writes each file through
+   followed by one end fails the run too. [`link.rs:678`](../src/link.rs) writes each file through
    a temporary file and a rename, keeps the mode of an existing file, and keeps a symbolic link as
    a link.
 8. [`link.rs:181`](../src/link.rs) installs the agent with the same command prefix the hook runs.
@@ -592,9 +592,9 @@ sequenceDiagram
 
 Steps:
 
-1. [`main.rs:105`](../src/main.rs) sends `uninstall` down its own path before `Config::load`, so no
+1. [`main.rs:106`](../src/main.rs) sends `uninstall` down its own path before `Config::load`, so no
    setting is read and no provisioning file is imported.
-2. [`main.rs:686`](../src/main.rs) fails when stdin is not a terminal and `--yes` was not given.
+2. [`main.rs:703`](../src/main.rs) fails when stdin is not a terminal and `--yes` was not given.
    Otherwise the question prints past `--quiet`, and any answer but `y` or `yes` exits 0 with
    `Nothing was removed.`
 3. [`uninstall.rs:146`](../src/uninstall.rs) stops the run with nothing changed when the root
@@ -614,9 +614,9 @@ Steps:
 7. [`uninstall.rs:256`](../src/uninstall.rs) removes each path that exists. A symbolic link goes
    without its target. On Windows, a program copy that is running now yields a `notice:` line
    instead of an error. A path that another run removed first is no error
-   ([`uninstall.rs:367`](../src/uninstall.rs)). Then [`uninstall.rs:275`](../src/uninstall.rs) says
+   ([`uninstall.rs:379`](../src/uninstall.rs)). Then [`uninstall.rs:275`](../src/uninstall.rs) says
    how many notes were never sent, and whether they stay.
-8. [`uninstall.rs:293`](../src/uninstall.rs) removes `bin/`, `confidential/`, and the root when
+8. [`uninstall.rs:305`](../src/uninstall.rs) removes `bin/`, `confidential/`, and the root when
    each one is empty, and names what the root still holds otherwise.
 9. [`uninstall.rs:174`](../src/uninstall.rs) prints the path of the program that ran, unless it
    was the copy under the root, and [`uninstall.rs:180`](../src/uninstall.rs) asks you to restart
@@ -656,26 +656,26 @@ sequenceDiagram
 
 Steps:
 
-1. [`main.rs:255`](../src/main.rs) takes the operator, or the client ID of `--client`, and
-   [`main.rs:261`](../src/main.rs) asks for the plan. [`admin.rs:1139`](../src/admin.rs) reads the
-   fleet view through [`admin.rs:1257`](../src/admin.rs), which fails when it names no client for
+1. [`main.rs:259`](../src/main.rs) takes the operator, or the client ID of `--client`, and
+   [`main.rs:265`](../src/main.rs) asks for the plan. [`admin.rs:1136`](../src/admin.rs) reads the
+   fleet view through [`admin.rs:1259`](../src/admin.rs), which fails when it names no client for
    the selector.
-2. For a retired client alone, [`admin.rs:1145`](../src/admin.rs) reads the removal that the server
+2. For a retired client alone, [`admin.rs:1142`](../src/admin.rs) reads the removal that the server
    holds. A client that holds an order gets no second one, and `main.rs` says so. With no client
    left, the run prints `Nothing to store.` and exits 0.
-3. [`main.rs:277`](../src/main.rs) loads the removal key, before the question, from `--key` or from
+3. [`main.rs:281`](../src/main.rs) loads the removal key, before the question, from `--key` or from
    `removal-signing.key` under the root. [`removal.rs:212`](../src/removal.rs) reads the file as a
    PKCS#8 Ed25519 key in hexadecimal, and [`removal.rs:233`](../src/removal.rs) stops the run when
    `REMOVAL_KEYS` of this build does not hold the key.
-4. [`main.rs:291`](../src/main.rs) prints the question that [`admin.rs:1168`](../src/admin.rs)
+4. [`main.rs:296`](../src/main.rs) prints the question that [`admin.rs:1166`](../src/admin.rs)
    builds: each client with its last sync, its version, and its platform, and what goes. With no
    terminal on stdin and no `--yes`, the run fails before it. Any answer but `y` or `yes` prints
    `Nothing was stored.` and exits 0.
-5. [`main.rs:305`](../src/main.rs) runs [`admin.rs:1216`](../src/admin.rs). For each client,
+5. [`main.rs:310`](../src/main.rs) runs [`admin.rs:1218`](../src/admin.rs). For each client,
    [`removal.rs:247`](../src/removal.rs) signs an order with the time now, and
-   [`admin.rs:1229`](../src/admin.rs) sends it with the `outbox:read` token, through
+   [`admin.rs:1231`](../src/admin.rs) sends it with the `outbox:read` token, through
    [`remote.rs:213`](../src/remote.rs).
-6. [`admin.rs:1232`](../src/admin.rs) parses the answer as the removal of that client, with the
+6. [`admin.rs:1234`](../src/admin.rs) parses the answer as the removal of that client, with the
    checks that `admin diagnose` applies, and fails when it holds no order. The run stops at the
    first client that the server refuses. The orders before it are stored, and the next run finds
    them in step 2.
@@ -728,8 +728,8 @@ Steps:
    as for a server that cannot be reached, and the run log gets the line `content.unreachable`
    with the status and the cause.
 5. [`sync.rs:101`](../src/sync.rs) returns the order that passed, and
-   [`main.rs:327`](../src/main.rs) hands it to [`main.rs:350`](../src/main.rs). No outbox step and
-   no diagnostic report runs after it. [`main.rs:351`](../src/main.rs) prints that the
+   [`main.rs:332`](../src/main.rs) hands it to [`main.rs:355`](../src/main.rs). No outbox step and
+   no diagnostic report runs after it. [`main.rs:356`](../src/main.rs) prints that the
    administrator ordered the removal, past `--quiet`.
 6. [`removal.rs:329`](../src/removal.rs) takes the Claude directory and the agent location: the
    default ones, as `uninstall` takes them with no `--claude-dir`.
@@ -743,7 +743,7 @@ Steps:
 9. [`removal.rs:372`](../src/removal.rs) sends the removal report through
    [`removal.rs:443`](../src/removal.rs): the outcome, whether the root stays, and the count of
    notes that were never sent. It goes only when the run received a `sync` token, with that token,
-   to [`remote.rs:430`](../src/remote.rs). Nothing reads the answer.
+   to [`remote.rs:431`](../src/remote.rs). Nothing reads the answer.
 10. [`removal.rs:374`](../src/removal.rs) returns an error when the removal stopped part-way, after
     the report said `failed`. The hourly agent of a Mac is then still there, and its next run
     tries again.
@@ -754,7 +754,7 @@ Steps:
     reverse of `unlink`, and it comes after the report, for one reason: the hourly agent is the
     usual caller of this `sync`, and launchd stops the processes of a job when it unloads the
     job. Nothing is left to do when that happens.
-12. [`main.rs:361`](../src/main.rs) prints that brainmaker is removed, and what stays. A run that
+12. [`main.rs:366`](../src/main.rs) prints that brainmaker is removed, and what stays. A run that
     its own agent started can end in step 11, before these lines.
 
 Failure paths:
@@ -798,7 +798,7 @@ sequenceDiagram
 
 Steps of `admin pull-outbox`:
 
-1. [`main.rs:176`](../src/main.rs) runs the command with the directory that the parser took.
+1. [`main.rs:180`](../src/main.rs) runs the command with the directory that the parser took.
 2. [`admin.rs:255`](../src/admin.rs) refuses a directory that does not exist, before any request,
    so a wrong working directory writes nothing.
 3. [`admin.rs:262`](../src/admin.rs) takes `.admin.lock` without waiting, and then removes the temporary
@@ -812,8 +812,8 @@ Steps of `admin pull-outbox`:
 6. [`admin.rs:383`](../src/admin.rs) takes the date from `received_at`, and
    [`admin.rs:385`](../src/admin.rs) sets `author` and `review_flags` through
    [`admin.rs:396`](../src/admin.rs).
-7. [`admin.rs:490`](../src/admin.rs) writes a flushed temporary file and hard-links it at
-   [`admin.rs:518`](../src/admin.rs). A name that holds the same bytes counts as written, and a
+7. [`admin.rs:489`](../src/admin.rs) writes a flushed temporary file and hard-links it at
+   [`admin.rs:517`](../src/admin.rs). A name that holds the same bytes counts as written, and a
    name that holds other bytes gets a number.
 8. [`admin.rs:308`](../src/admin.rs) acknowledges the notes of the page that are on disk.
    [`admin.rs:305`](../src/admin.rs) and [`admin.rs:309`](../src/admin.rs) stop the loop.
@@ -824,35 +824,35 @@ other shape at [`admin.rs:598`](../src/admin.rs) and [`admin.rs:604`](../src/adm
 the admin's shape at
 [`admin.rs:692`](../src/admin.rs). `admin syncs` resolves an operator to its clients through the
 same view, reads each client's log, and merges the rows newest first at
-[`admin.rs:879`](../src/admin.rs), by the instant that each time names
+[`admin.rs:877`](../src/admin.rs), by the instant that each time names
 ([`admin.rs:103`](../src/admin.rs)).
 
 Steps of `admin diagnose`:
 
-1. [`main.rs:227`](../src/main.rs) runs the command with the operator, or with
+1. [`main.rs:231`](../src/main.rs) runs the command with the operator, or with
    the client of `--client`, and with 20 lines of the run log unless `--limit` names another
    number.
-2. [`admin.rs:1316`](../src/admin.rs)
+2. [`admin.rs:1318`](../src/admin.rs)
    reads the fleet view, and keeps the clients of the operator, or the one client. The view gives
    what the server saw of each one: the last sync, the version in its `User-Agent`, and the notes
    that the server holds.
-3. [`admin.rs:1321`](../src/admin.rs)
+3. [`admin.rs:1323`](../src/admin.rs)
    reads the diagnostics of each client. A `404` gets the hint of
-   [`admin.rs:1355`](../src/admin.rs): a
+   [`admin.rs:1358`](../src/admin.rs): a
    server older than this route answers `404` too.
 4. The body parses into types that refuse a field or a word they do not know.
-   [`admin.rs:1367`](../src/admin.rs)
+   [`admin.rs:1370`](../src/admin.rs)
    then checks that the answer is for the client that was asked for, and checks each time, each
    version, and each content hash.
-5. For a retired client alone, [`admin.rs:1330`](../src/admin.rs) reads what the server holds
-   about its removal, through [`admin.rs:1076`](../src/admin.rs). A `404` there reads as no order:
+5. For a retired client alone, [`admin.rs:1332`](../src/admin.rs) reads what the server holds
+   about its removal, through [`admin.rs:1073`](../src/admin.rs). A `404` there reads as no order:
    a server older than this route answers `404` too.
-6. [`admin.rs:1436`](../src/admin.rs)
+6. [`admin.rs:1439`](../src/admin.rs)
    names each cause that the two sources show: a client too old for push, a missing hook, notes
    that broke a rule, notes that wait, entries in the outbox that are not notes, and an outbox
-   that never held a note. For a client with a removal order, [`admin.rs:1595`](../src/admin.rs)
+   that never held a note. For a client with a removal order, [`admin.rs:1633`](../src/admin.rs)
    says where the removal stands, and it is the one finding after the retirement.
-7. [`admin.rs:1739`](../src/admin.rs)
+7. [`admin.rs:1791`](../src/admin.rs)
    builds the lines that `main.rs` prints. With `--json`, `main.rs` prints the same values as
    JSON.
 
