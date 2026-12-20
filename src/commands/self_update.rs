@@ -2,19 +2,17 @@
 
 //! The `self-update` command: checks the software manifest and replaces this build.
 
-use anyhow::{Result, bail};
-
 use crate::cli::{Args, Flag};
 use crate::config::Config;
 use crate::diagnostics;
-use crate::selfupdate;
+use crate::selfupdate::{self, UpdateError};
 
 pub(crate) fn self_update(
     config: &Config,
     args: &Args,
     log: &dyn Fn(&str),
     run: &mut diagnostics::Run,
-) -> Result<()> {
+) -> Result<(), UpdateError> {
     use diagnostics::Code;
 
     log("Checking the published software version.");
@@ -40,10 +38,7 @@ pub(crate) fn self_update(
                 return Ok(());
             }
             let Some(build) = build else {
-                bail!(
-                    "--force cannot reinstall {version}, \
-                     because the manifest has no build for {platform}"
-                );
+                return Err(UpdateError::NoBuildToReinstall { version, platform });
             };
             log(&format!("--force was given, so {version} is reinstalled."));
             let replaced = selfupdate::apply(config, &version, &build, log)?;
@@ -60,11 +55,11 @@ pub(crate) fn self_update(
             offered,
         } => {
             run.did_for(Code::UpdateNoBuild, &latest);
-            bail!(
-                "version {latest} is published, but the manifest has no build for {platform}; \
-                 it offers {}",
-                offered.join(", ")
-            );
+            Err(UpdateError::NoBuild {
+                version: latest,
+                platform,
+                offered,
+            })
         }
         selfupdate::Check::Newer {
             latest,

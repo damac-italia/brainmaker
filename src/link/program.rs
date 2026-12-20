@@ -6,9 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-
+use super::LinkError;
 use crate::config::Config;
+use crate::files::{FileContext, FileError};
 
 /// Puts the running binary where the hook can still find it, and returns that
 /// path.
@@ -23,9 +23,9 @@ use crate::config::Config;
 /// directory that outlives the archive, and the hook names that copy. When the
 /// running binary already is that copy, nothing is written, so `self-update`
 /// keeps working on the file the hook runs.
-pub(super) fn install_program(config: &Config) -> Result<PathBuf> {
+pub(super) fn install_program(config: &Config) -> Result<PathBuf, LinkError> {
     let target = installed_program(config.root());
-    let current = std::env::current_exe().context("cannot find this program's own path")?;
+    let current = std::env::current_exe().map_err(LinkError::OwnPath)?;
     copy_program(&current, &target)?;
     Ok(target)
 }
@@ -46,29 +46,27 @@ pub fn installed_program(root: &Path) -> PathBuf {
 /// The copy lands beside `to` and is renamed over it. A rename never writes
 /// into a file that is being executed, which fails with ETXTBSY on some
 /// systems, and a running old copy keeps its own inode.
-pub fn copy_program(from: &Path, to: &Path) -> Result<()> {
+pub fn copy_program(from: &Path, to: &Path) -> Result<(), LinkError> {
     if same_file(from, to) {
         return Ok(());
     }
 
-    let parent = to
-        .parent()
-        .with_context(|| format!("{} has no parent directory", to.display()))?;
-    fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let parent = to.parent().ok_or_else(|| LinkError::NoParent {
+        path: to.to_path_buf(),
+    })?;
+    fs::create_dir_all(parent).at("create", parent)?;
 
     let staged = parent.join(format!(".{}-{}.new", program_name(), std::process::id()));
-    let result = (|| -> Result<()> {
-        fs::copy(from, &staged)
-            .with_context(|| format!("cannot copy {} to {}", from.display(), staged.display()))?;
+    let result = (|| -> Result<(), FileError> {
+        fs::copy(from, &staged).between("copy", from, &staged)?;
         #[cfg(unix)]
         set_executable(&staged)?;
-        fs::rename(&staged, to)
-            .with_context(|| format!("cannot move {} to {}", staged.display(), to.display()))
+        fs::rename(&staged, to).between("move", &staged, to)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    result
+    Ok(result?)
 }
 
 /// True when both paths name one existing file, whatever links or spellings
@@ -90,14 +88,11 @@ fn program_name() -> &'static str {
 }
 
 #[cfg(unix)]
-fn set_executable(path: &Path) -> Result<()> {
+fn set_executable(path: &Path) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
-    let mut mode = fs::metadata(path)
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .permissions();
+    let mut mode = fs::metadata(path).at("read", path)?.permissions();
     mode.set_mode(0o755);
-    fs::set_permissions(path, mode)
-        .with_context(|| format!("cannot set the mode on {}", path.display()))
+    fs::set_permissions(path, mode).at("set the mode on", path)
 }
 
 /// Writes `text` as one double-quoted shell word.
@@ -109,12 +104,14 @@ fn set_executable(path: &Path) -> Result<()> {
 ///
 /// A control character is refused. No quoting carries a line break through
 /// both a shell and a property list, and a path that holds one is a mistake.
-fn shell_quote(text: &str) -> Result<String> {
+fn shell_quote(text: &str) -> Result<String, LinkError> {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
         if c.is_control() {
-            bail!("the path {text:?} holds a control character, which a hook command cannot carry");
+            return Err(LinkError::ControlCharacter {
+                path: text.to_string(),
+            });
         }
         if matches!(c, '$' | '`' | '"' | '\\') {
             out.push('\\');
@@ -134,7 +131,7 @@ fn shell_quote(text: &str) -> Result<String> {
 /// which is the wrong one whenever `link` ran with `--dir`.
 ///
 /// The quoting follows the shell's rules; see `shell_quote`.
-pub fn command_prefix(program: &Path, root: Option<&Path>) -> Result<String> {
+pub fn command_prefix(program: &Path, root: Option<&Path>) -> Result<String, LinkError> {
     let exe = shell_quote(&program.display().to_string())?;
     match root {
         Some(path) => Ok(format!(

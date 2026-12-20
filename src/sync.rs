@@ -3,18 +3,57 @@
 //! The update flow: compare versions, download, extract, and swap.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
 
-use crate::archive;
-use crate::cause::{self, Cause, Failure};
-use crate::config::{Config, validate_hash};
+use crate::archive::{self, ArchiveError};
+use crate::cause::{self, Failure, chain};
+use crate::config::{Config, InvalidHash, validate_hash};
+use crate::digest::DigestError;
+use crate::files::{FileContext, FileError};
 use crate::lock;
-use crate::remote;
+use crate::remote::{self, RemoteError};
 use crate::removal;
-use crate::state::{self, State};
+use crate::state::{self, State, StateError};
+
+/// A content step that failed.
+#[derive(Debug, Error)]
+pub enum SyncError {
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(
+        "the server offers a content release with the sequence {offered}, and the \
+         installed one has the sequence {installed}. brainmaker installs only a newer \
+         release. If this rollback is intended, run sync --force"
+    )]
+    NotNewer { offered: u64, installed: u64 },
+    #[error(
+        "the server offers a content release with no sequence, and the installed \
+         one has the sequence {installed}. Sign the release with a current \
+         brainmaker-sign. If this rollback is intended, run sync --force"
+    )]
+    NoSequence { installed: u64 },
+    #[error(
+        "another brainmaker run is installing content in {}; \
+         run the command again when it ends",
+        root.display()
+    )]
+    Busy { root: PathBuf },
+    #[error("the archive is {size} bytes, and the signed content release says {signed}")]
+    Size { size: u64, signed: u64 },
+    #[error(transparent)]
+    Digest(#[from] DigestError),
+    #[error(transparent)]
+    Hash(#[from] InvalidHash),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("the content was installed, but the state file could not be written")]
+    State(#[source] StateError),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -83,9 +122,8 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(1);
 /// [`Outcome::Removal`], whatever is installed and whatever `force` says. The
 /// function removes nothing itself. An order that this client does not trust
 /// is a failed check like any other, and the installed content stays.
-pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome> {
-    fs::create_dir_all(config.root())
-        .with_context(|| format!("cannot create the directory {}", config.root().display()))?;
+pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome, SyncError> {
+    fs::create_dir_all(config.root()).at("create the directory", config.root())?;
 
     restore_stranded(config);
 
@@ -103,10 +141,10 @@ pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome>
             return match installed {
                 Some(hash) if content_present && !force => Ok(Outcome::Unreachable {
                     hash,
-                    error: format!("{error:#}"),
+                    error: chain(&error),
                     failure: cause::of(&error),
                 }),
-                _ => Err(error),
+                _ => Err(error.into()),
             };
         }
     };
@@ -130,11 +168,9 @@ pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome>
     let Some(_lock) = lock::acquire(&config.lock_file(), LOCK_WAIT)? else {
         return match installed {
             Some(hash) if content_present && !force => Ok(Outcome::Busy { hash }),
-            _ => bail!(
-                "another brainmaker run is installing content in {}; \
-                 run the command again when it ends",
-                config.root().display()
-            ),
+            _ => Err(SyncError::Busy {
+                root: config.root().to_path_buf(),
+            }),
         };
     };
 
@@ -169,27 +205,13 @@ pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome>
 /// order, a server could serve any release that was ever signed, and the
 /// client would install it. `installed` and `offered` are the two
 /// sequences; the hashes are already known to differ.
-fn check_order(installed: Option<u64>, offered: Option<u64>) -> Result<()> {
+fn check_order(installed: Option<u64>, offered: Option<u64>) -> Result<(), SyncError> {
     match (installed, offered) {
         (None, _) => Ok(()),
         (Some(held), Some(new)) if new > held => Ok(()),
-        (Some(held), Some(new)) => Err(not_newer(format!(
-            "the server offers a content release with the sequence {new}, and the \
-             installed one has the sequence {held}. brainmaker installs only a newer \
-             release. If this rollback is intended, run sync --force"
-        ))),
-        (Some(held), None) => Err(not_newer(format!(
-            "the server offers a content release with no sequence, and the installed \
-             one has the sequence {held}. Sign the release with a current \
-             brainmaker-sign. If this rollback is intended, run sync --force"
-        ))),
+        (Some(installed), Some(offered)) => Err(SyncError::NotNewer { offered, installed }),
+        (Some(installed), None) => Err(SyncError::NoSequence { installed }),
     }
-}
-
-/// An error for a release that the order rule refuses. It prints `text`, and
-/// a report names its cause as the order.
-fn not_newer(text: String) -> anyhow::Error {
-    cause::failed(Cause::Order, None, text)
 }
 
 /// Downloads one release and replaces `content/` with it.
@@ -200,7 +222,7 @@ fn install(
     release: &remote::ContentRelease,
     sequence: Option<u64>,
     log: &dyn Fn(&str),
-) -> Result<archive::Stats> {
+) -> Result<archive::Stats, SyncError> {
     let hash = release.hash.as_str();
     validate_hash(hash)?;
 
@@ -214,7 +236,7 @@ fn install(
     remove_dir_if_present(&trash)?;
     remove_file_if_present(&download)?;
 
-    let result = (|| -> Result<archive::Stats> {
+    let result = (|| -> Result<archive::Stats, SyncError> {
         let bytes = remote::download_archive(config, hash, &download)?;
         log(&format!("Downloaded {bytes} bytes."));
 
@@ -222,10 +244,10 @@ fn install(
         // reads it. The signature covers this digest, so a server that serves
         // other bytes than it signed stops here, with nothing written.
         if bytes != release.size_bytes {
-            bail!(
-                "the archive is {bytes} bytes, and the signed content release says {}",
-                release.size_bytes
-            );
+            return Err(SyncError::Size {
+                size: bytes,
+                signed: release.size_bytes,
+            });
         }
         let actual = crate::digest::sha256_of(&download)?;
         crate::digest::check_matches(&actual, &release.sha256, "the signed content release")?;
@@ -255,7 +277,7 @@ fn install(
     let stats = result?;
 
     state::write(&config.state_file(), &State::with_sequence(hash, sequence))
-        .context("the content was installed, but the state file could not be written")?;
+        .map_err(SyncError::State)?;
 
     Ok(stats)
 }
@@ -265,12 +287,11 @@ fn install(
 /// The function moves the old directory to `trash` first, so that the window in
 /// which `content` does not exist is one rename long. If the second rename
 /// fails, the function restores the old directory.
-fn swap(content: &Path, staging: &Path, trash: &Path) -> Result<()> {
+fn swap(content: &Path, staging: &Path, trash: &Path) -> Result<(), FileError> {
     let had_content = content.exists();
 
     if had_content {
-        fs::rename(content, trash)
-            .with_context(|| format!("cannot move {} to {}", content.display(), trash.display()))?;
+        fs::rename(content, trash).between("move", content, trash)?;
     }
 
     if let Err(error) = fs::rename(staging, content) {
@@ -279,9 +300,7 @@ fn swap(content: &Path, staging: &Path, trash: &Path) -> Result<()> {
             // previous version in place.
             let _ = fs::rename(trash, content);
         }
-        return Err(error).with_context(|| {
-            format!("cannot move {} to {}", staging.display(), content.display())
-        });
+        return Err(error).between("move", staging, content);
     }
 
     Ok(())
@@ -304,21 +323,19 @@ fn restore_stranded(config: &Config) {
     }
 }
 
-fn remove_dir_if_present(path: &Path) -> Result<()> {
+fn remove_dir_if_present(path: &Path) -> Result<(), FileError> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| format!("cannot remove the directory {}", path.display()))
-        }
+        Err(error) => Err(error).at("remove the directory", path),
     }
 }
 
-fn remove_file_if_present(path: &Path) -> Result<()> {
+fn remove_file_if_present(path: &Path) -> Result<(), FileError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+        Err(error) => Err(error).at("remove", path),
     }
 }
 
@@ -756,7 +773,7 @@ mod tests {
 
         let error = sync(&config, false, &quiet).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("does not match"), "got {text}");
         assert!(!config.content_dir().exists());
         assert!(!config.state_file().exists());
@@ -782,7 +799,7 @@ mod tests {
 
         let error = sync(&config, false, &quiet).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("signed content release says"), "got {text}");
         assert!(!config.content_dir().exists());
 
@@ -909,7 +926,7 @@ mod tests {
 
         let error = sync(&config, false, &quiet).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(
             text.contains("another brainmaker run is installing content"),
             "got {text}"
@@ -956,7 +973,7 @@ mod tests {
         let replayed = Config::for_test(&dir, &server_a.base());
         let error = sync(&replayed, false, &quiet).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("installs only a newer release"), "got {text}");
         assert!(config.content_dir().join("b.md").is_file());
         assert!(!config.content_dir().join("a.md").exists());
@@ -1136,7 +1153,7 @@ mod tests {
         });
 
         let error = result.unwrap_err();
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("installs only a newer release"), "got {text}");
         assert!(text.contains("has the sequence 300"), "got {text}");
         assert!(config.content_dir().join("one.md").is_file());

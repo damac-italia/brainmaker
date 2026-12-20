@@ -17,7 +17,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use crate::files::{FileContext, FileError};
 
 /// How often a waiting run asks for the lock again.
 const POLL: Duration = Duration::from_millis(200);
@@ -42,17 +42,16 @@ impl Drop for RunLock {
 /// release it.
 ///
 /// Returns `None` when another run still holds the lock after `wait`.
-pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>> {
+pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>, FileError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).at("create the directory", parent)?;
     }
     let file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(path)
-        .with_context(|| format!("cannot open the lock file {}", path.display()))?;
+        .at("open the lock file", path)?;
 
     let deadline = Instant::now() + wait;
     loop {
@@ -65,7 +64,7 @@ pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>> {
                 std::thread::sleep(POLL);
             }
             Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                return Err(error).at("lock", path);
             }
         }
     }

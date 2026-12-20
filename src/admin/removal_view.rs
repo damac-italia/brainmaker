@@ -3,16 +3,14 @@
 //! Reads what the server holds about the removal of one client: the order
 //! that the admin stored, and what the client said that it did.
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::cause;
 use crate::config::Config;
 use crate::remote;
 use crate::removal;
 
 use super::rules::{check_client_id, check_time};
-use super::{MAX_REPORT_BYTES, with_scope_hint};
+use super::{AdminError, MAX_REPORT_BYTES};
 
 /// Body of `GET {base}/admin/clients/<client_id>/removal`. Any other shape
 /// fails the command, as for the fleet view.
@@ -62,23 +60,29 @@ pub struct RemovalReport {
 ///
 /// A server older than the removal order has no such route, and answers 404.
 /// That reads as no order, so `diagnose` works against it as before.
-pub(super) fn removal_of(config: &Config, client_id: &str) -> Result<Option<Removal>> {
+pub(super) fn removal_of(config: &Config, client_id: &str) -> Result<Option<Removal>, AdminError> {
     let url = config.admin_removal_url(client_id);
     let body = match remote::fetch_admin(config, &url, MAX_REPORT_BYTES) {
         Ok(body) => body,
-        Err(error) if cause::of(&error).status == Some(404) => return Ok(None),
-        Err(error) => return Err(with_scope_hint(error)),
+        Err(error) if error.status() == Some(404) => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
     checked_removal(&body, &url, client_id)
 }
 
 /// Parses the removal of `client_id` from the body that `url` answered, and
 /// checks the client and each time.
-pub(super) fn checked_removal(body: &str, url: &str, client_id: &str) -> Result<Option<Removal>> {
-    let view: RemovalView = serde_json::from_str(body)
-        .with_context(|| format!("{url} did not return the expected removal"))?;
+pub(super) fn checked_removal(
+    body: &str,
+    url: &str,
+    client_id: &str,
+) -> Result<Option<Removal>, AdminError> {
+    let view: RemovalView = remote::parsed(body, url, "the expected removal")?;
     if view.client_id != client_id {
-        bail!("the server answered with the removal of another client than {client_id}");
+        return Err(AdminError::OtherClient {
+            what: "removal",
+            client_id: client_id.to_string(),
+        });
     }
     if let Some(removal) = &view.removal {
         check_time(&removal.ordered_at, "removal.ordered_at")?;

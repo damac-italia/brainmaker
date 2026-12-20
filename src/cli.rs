@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use thiserror::Error;
 
 pub const HELP: &str = "\
 brainmaker — keep the local content in step with the server
@@ -330,6 +330,54 @@ impl Default for Args {
     }
 }
 
+/// A command line that this program refuses.
+#[derive(Debug, Error)]
+pub enum CliError {
+    #[error("{flag} is given twice; give it once")]
+    Twice { flag: &'static str },
+    #[error(
+        "{flag} needs a path, and {value:?} is another option. \
+         Write a path that starts with a hyphen as ./{value}"
+    )]
+    OptionInPlaceOfPath { flag: &'static str, value: String },
+    #[error("{flag} needs {noun}, and {value:?} is another option")]
+    OptionInPlaceOf {
+        flag: &'static str,
+        noun: &'static str,
+        value: String,
+    },
+    #[error("{flag} needs {noun}")]
+    NoValue {
+        flag: &'static str,
+        noun: &'static str,
+    },
+    #[error("--limit takes a whole number from 1 to {MAX_SYNCS_LIMIT}, got {value:?}")]
+    Limit { value: String },
+    #[error("unknown argument {given:?}; run brainmaker --help")]
+    Unknown { given: String },
+    #[error(
+        "admin needs pull-outbox, status, syncs, diagnose, or retire; run brainmaker admin \
+         --help"
+    )]
+    NoAdminCommand,
+    #[error(
+        "admin takes pull-outbox, status, syncs, diagnose, or retire, not {given:?}; run \
+         brainmaker admin --help"
+    )]
+    UnknownAdminCommand { given: String },
+    #[error("admin pull-outbox needs the directory to write the notes into")]
+    NoNotesDirectory,
+    #[error("admin {command} needs an operator, or --client <CLIENT-ID>, and not both")]
+    Target { command: &'static str },
+    #[error("{flag} has no effect with uninstall, which loads no settings")]
+    SettingsWithUninstall { flag: &'static str },
+    #[error("{flag} has no effect with {command}; run brainmaker --help")]
+    NoEffect {
+        flag: &'static str,
+        command: &'static str,
+    },
+}
+
 /// Takes the value of `flag` from the arguments.
 ///
 /// A value that starts with a hyphen is refused: it is the next flag, and the
@@ -337,27 +385,24 @@ impl Default for Args {
 /// appeared before; a second appearance is refused, because only one of the
 /// two values could take effect.
 fn value_of(
-    flag: &str,
-    noun: &str,
+    flag: &'static str,
+    noun: &'static str,
     given: bool,
     iter: &mut impl Iterator<Item = String>,
-) -> Result<String> {
+) -> Result<String, CliError> {
     if given {
-        bail!("{flag} is given twice; give it once");
+        return Err(CliError::Twice { flag });
     }
     match iter.next() {
         Some(value) if value.starts_with('-') => {
             // Only a path can be written out with ./ in front of its hyphen.
             if noun == "a path" {
-                bail!(
-                    "{flag} needs {noun}, and {value:?} is another option. \
-                     Write a path that starts with a hyphen as ./{value}"
-                );
+                return Err(CliError::OptionInPlaceOfPath { flag, value });
             }
-            bail!("{flag} needs {noun}, and {value:?} is another option")
+            Err(CliError::OptionInPlaceOf { flag, noun, value })
         }
         Some(value) => Ok(value),
-        None => bail!("{flag} needs {noun}"),
+        None => Err(CliError::NoValue { flag, noun }),
     }
 }
 
@@ -369,7 +414,7 @@ fn parse_option(
     item: &str,
     args: &mut Args,
     iter: &mut impl Iterator<Item = String>,
-) -> Result<bool> {
+) -> Result<bool, CliError> {
     match item {
         "--force" => {
             args.flags.insert(Flag::Force);
@@ -425,9 +470,7 @@ fn parse_option(
                 Ok(limit) if (1..=MAX_SYNCS_LIMIT).contains(&limit) => {
                     args.limit = Some(limit);
                 }
-                _ => {
-                    bail!("--limit takes a whole number from 1 to {MAX_SYNCS_LIMIT}, got {value:?}")
-                }
+                _ => return Err(CliError::Limit { value }),
             }
         }
         "--client" => {
@@ -440,7 +483,7 @@ fn parse_option(
 }
 
 /// Parses the arguments that follow the program name.
-pub fn parse<I, S>(raw: I) -> Result<Action>
+pub fn parse<I, S>(raw: I) -> Result<Action, CliError>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -485,10 +528,11 @@ where
                 args.command = Command::AdminRetire;
                 admin_pending = false;
             }
-            other if admin_pending => bail!(
-                "admin takes pull-outbox, status, syncs, diagnose, or retire, not {other:?}; run \
-                 brainmaker admin --help"
-            ),
+            other if admin_pending => {
+                return Err(CliError::UnknownAdminCommand {
+                    given: other.to_string(),
+                });
+            }
             other
                 if matches!(
                     args.command,
@@ -533,15 +577,16 @@ where
                 args.command = Command::Push;
                 command_seen = true;
             }
-            other => bail!("unknown argument {other:?}; run brainmaker --help"),
+            other => {
+                return Err(CliError::Unknown {
+                    given: other.to_string(),
+                });
+            }
         }
     }
 
     if admin_pending {
-        bail!(
-            "admin needs pull-outbox, status, syncs, diagnose, or retire; run brainmaker admin \
-             --help"
-        );
+        return Err(CliError::NoAdminCommand);
     }
     check_admin_target(&args)?;
     check_options(&args)?;
@@ -550,19 +595,19 @@ where
 }
 
 /// Fails for an admin command whose value is missing, or given twice over.
-fn check_admin_target(args: &Args) -> Result<()> {
+fn check_admin_target(args: &Args) -> Result<(), CliError> {
     match args.command {
-        Command::AdminPullOutbox if args.target.is_none() => {
-            bail!("admin pull-outbox needs the directory to write the notes into")
-        }
+        Command::AdminPullOutbox if args.target.is_none() => Err(CliError::NoNotesDirectory),
         Command::AdminSyncs if args.target.is_some() == args.client.is_some() => {
-            bail!("admin syncs needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target { command: "syncs" })
         }
         Command::AdminDiagnose if args.target.is_some() == args.client.is_some() => {
-            bail!("admin diagnose needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target {
+                command: "diagnose",
+            })
         }
         Command::AdminRetire if args.target.is_some() == args.client.is_some() => {
-            bail!("admin retire needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target { command: "retire" })
         }
         _ => Ok(()),
     }
@@ -573,7 +618,7 @@ fn check_admin_target(args: &Args) -> Result<()> {
 /// An option that is accepted and ignored lets the user believe it took
 /// effect. The table is the "Applies to" column of the option table in
 /// docs/API.md.
-fn check_options(args: &Args) -> Result<()> {
+fn check_options(args: &Args) -> Result<(), CliError> {
     use Command::{
         AdminDiagnose, AdminPullOutbox, AdminRetire, AdminStatus, AdminSyncs, Link, Push,
         SelfUpdate, SessionContext, Status, Sync, Uninstall, Unlink,
@@ -596,7 +641,7 @@ fn check_options(args: &Args) -> Result<()> {
         AdminRetire,
     ];
 
-    let given: [(&str, bool, &[Command]); 14] = [
+    let given: [(&'static str, bool, &[Command]); 14] = [
         (
             "--json",
             args.has(Flag::Json),
@@ -644,12 +689,12 @@ fn check_options(args: &Args) -> Result<()> {
     for (flag, is_given, commands) in given {
         if is_given && !commands.contains(&args.command) {
             if args.command == Uninstall {
-                bail!("{flag} has no effect with uninstall, which loads no settings");
+                return Err(CliError::SettingsWithUninstall { flag });
             }
-            bail!(
-                "{flag} has no effect with {}; run brainmaker --help",
-                name_of(args.command)
-            );
+            return Err(CliError::NoEffect {
+                flag,
+                command: name_of(args.command),
+            });
         }
     }
     Ok(())

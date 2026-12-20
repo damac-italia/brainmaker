@@ -8,15 +8,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::counts::notes_in;
 use super::note::{Note, Rule, check_note, validate_name};
-use super::{ensure_dir, write_atomic};
+use super::{OutboxError, ensure_dir, write_atomic};
 use crate::auth;
-use crate::cause::{self, Cause, Failure};
+use crate::cause::{self, Cause, Failure, chain};
 use crate::config::{Config, MAX_NOTE_BYTES};
+use crate::files::{FileContext, FileError};
 use crate::lock;
 use crate::remote;
 
@@ -91,7 +91,7 @@ enum Checked {
 /// asks the issuer for nothing. A failure of the server, or of the issuer,
 /// keeps every note that was not sent, and stops the run with a reason in
 /// [`Pushed::stopped`].
-pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed> {
+pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> {
     let mut pushed = Pushed::default();
     ensure_dir(config)?;
     let Some(_lock) = lock::acquire(&config.outbox_lock_file(), Duration::ZERO)? else {
@@ -119,7 +119,7 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed> {
 
     let token = match auth::bearer(config, auth::SCOPE_OUTBOX_WRITE) {
         Ok(token) => token,
-        Err(error) if auth::is_invalid_scope(&error) => {
+        Err(error) if error.is_invalid_scope() => {
             pushed.stopped = Some(format!(
                 "the issuer does not grant this client the scope {}, so {} note(s) stay in {}",
                 auth::SCOPE_OUTBOX_WRITE,
@@ -130,7 +130,8 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed> {
             return Ok(pushed);
         }
         Err(error) => {
-            pushed.stopped = Some(format!("cannot get a token to send the notes: {error:#}"));
+            let text = chain(&error);
+            pushed.stopped = Some(format!("cannot get a token to send the notes: {text}"));
             pushed.failure = Some(cause::of(&error));
             return Ok(pushed);
         }
@@ -143,7 +144,8 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed> {
             Ok(answer) => answer,
             Err(error) => {
                 pushed.stopped = Some(format!(
-                    "{error:#}; {} note(s) stay in the outbox",
+                    "{}; {} note(s) stay in the outbox",
+                    chain(&error),
                     total - index
                 ));
                 pushed.failure = Some(cause::of(&error));
@@ -337,25 +339,25 @@ fn refusal(status: u16, body: &str) -> String {
 }
 
 /// Moves a note to `rejected/`, and writes the reason beside it.
-fn reject(config: &Config, path: &Path, name: &str, reason: &str) -> Result<()> {
+fn reject(config: &Config, path: &Path, name: &str, reason: &str) -> Result<(), OutboxError> {
     let dest = move_unique(path, &config.rejected_dir(), name)?;
     let file_name = dest
         .file_name()
-        .context("a rejected note has no file name")?
+        .ok_or(OutboxError::NoFileName)?
         .to_string_lossy()
         .into_owned();
     let reason_file = dest.with_file_name(format!("{file_name}.reason.txt"));
     fs::write(&reason_file, format!("{}\n", remote::printable(reason)))
-        .with_context(|| format!("cannot write {}", reason_file.display()))
+        .at("write", &reason_file)?;
+    Ok(())
 }
 
 /// Moves `from` into `dir` under `name`, or under `name` with `-2`, `-3`, and
 /// so on before `.md` when that name is taken. Returns the new path.
 ///
 /// A symbolic link moves as a link: the file it names stays where it is.
-fn move_unique(from: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
-    fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create the directory {}", dir.display()))?;
+fn move_unique(from: &Path, dir: &Path, name: &str) -> Result<PathBuf, FileError> {
+    fs::create_dir_all(dir).at("create the directory", dir)?;
     let stem = name.strip_suffix(".md").unwrap_or(name);
     let mut dest = dir.join(name);
     let mut number = 2;
@@ -363,21 +365,21 @@ fn move_unique(from: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
         dest = dir.join(format!("{stem}-{number}.md"));
         number += 1;
     }
-    fs::rename(from, &dest)
-        .with_context(|| format!("cannot move {} to {}", from.display(), dest.display()))?;
+    fs::rename(from, &dest).between("move", from, &dest)?;
     Ok(dest)
 }
 
 /// Writes `push.json` through a temporary file and a rename.
-fn write_push_state(config: &Config, notes: usize) -> Result<()> {
+fn write_push_state(config: &Config, notes: usize) -> Result<(), OutboxError> {
     let state = PushState {
         last_push_at_unix: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         last_push_notes: notes as u64,
     };
-    let text = serde_json::to_string_pretty(&state).context("cannot serialize the push state")?;
-    write_atomic(&config.push_state_file(), text.as_bytes())
+    let text = serde_json::to_string_pretty(&state).map_err(OutboxError::PushState)?;
+    write_atomic(&config.push_state_file(), text.as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]

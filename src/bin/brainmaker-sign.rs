@@ -30,14 +30,16 @@
 //! no OpenSSL. That matters on macOS, whose system `LibreSSL` does not sign
 //! Ed25519 reliably.
 
-use std::path::Path;
+use std::env::VarError;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
 use ring::digest::{SHA256, digest};
+use ring::error::KeyRejected;
 use ring::rand::SystemRandom;
 use ring::signature::{self, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 /// Environment variable that carries the PKCS#8 key as hexadecimal.
 ///
@@ -93,6 +95,159 @@ struct Envelope {
     signature: String,
 }
 
+/// A command that failed. No variant holds a private key, or a part of one.
+#[derive(Debug, Error)]
+enum SignError {
+    #[error("unknown arguments; run brainmaker-sign --help")]
+    Arguments,
+    #[error("cannot generate a key")]
+    Generate,
+    #[error("cannot read the generated key: {0}")]
+    GeneratedKey(KeyRejected),
+    #[error(
+        "{} already exists. Signing with a new key needs a key rotation, \
+         so move the old file aside on purpose.",
+        path.display()
+    )]
+    KeyExists { path: PathBuf },
+    /// `step` is what the tool does with the file, after `cannot`.
+    #[error("cannot {step} {}", path.display())]
+    File {
+        step: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{} is not a usable manifest", path.display())]
+    UnusableManifest { path: PathBuf, source: PayloadError },
+    #[error("cannot write the envelope")]
+    Envelope(#[source] serde_json::Error),
+    #[error("cannot write the content release")]
+    Release(#[source] serde_json::Error),
+    #[error("the sequence {given:?} is not a whole number")]
+    Sequence { given: String },
+    #[error("the clock reads a time before 1970")]
+    Clock,
+    #[error(transparent)]
+    Payload(#[from] PayloadError),
+    #[error("{} is empty", archive.display())]
+    EmptyArchive { archive: PathBuf },
+    #[error(
+        "{} is {size} bytes, past the limit of {MAX_ARCHIVE_BYTES} that every client applies",
+        archive.display()
+    )]
+    ArchiveTooLarge { archive: PathBuf, size: usize },
+    #[error("{} is not a signed envelope", path.display())]
+    NotAnEnvelope {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("the envelope carries a malformed signature")]
+    Signature(#[source] HexError),
+    #[error("the signature is {size} bytes, and an Ed25519 signature is 64")]
+    SignatureLength { size: usize },
+    #[error("public key {index} is not hexadecimal")]
+    PublicKey { index: usize, source: HexError },
+    #[error("public key {index} is {size} bytes, and an Ed25519 public key is 32")]
+    PublicKeyLength { index: usize, size: usize },
+    #[error(
+        "{} verifies against none of the {keys} public key(s) given. \
+         Every brainmaker that carries those keys would refuse this envelope.",
+        envelope.display()
+    )]
+    NoKeyAccepts { envelope: PathBuf, keys: usize },
+    #[error("{KEY_ENV} is not set: environment variable not found")]
+    KeyNotSet,
+    /// The error of the standard library would print the value, which is the
+    /// key.
+    #[error("{KEY_ENV} is not set: environment variable was not valid unicode")]
+    KeyNotText,
+    #[error("the signing key is not hexadecimal")]
+    KeyNotHex(#[source] HexError),
+    #[error("the signing key is not a PKCS#8 Ed25519 key: {0}")]
+    NotAKey(KeyRejected),
+}
+
+/// A payload that no client could use.
+#[derive(Debug, Error)]
+enum PayloadError {
+    #[error("the hash {hash:?} is not 8 alphanumeric ASCII characters")]
+    Hash { hash: String },
+    /// `what` names the payload at the start of the text.
+    #[error("{what} is not valid JSON")]
+    NotJson {
+        what: &'static str,
+        source: serde_json::Error,
+    },
+    #[error("the signed payload is not a usable {kind}")]
+    Unusable {
+        kind: &'static str,
+        source: Box<PayloadError>,
+    },
+    #[error(
+        "the signed payload is neither a software manifest, which carries \"platforms\", \
+         nor a content release, which carries \"sha256\""
+    )]
+    Unknown,
+    #[error("the {what} has no {field:?} {kind}")]
+    Missing {
+        what: &'static str,
+        field: &'static str,
+        kind: &'static str,
+    },
+    #[error("the content release carries the invalid SHA-256 {sha256:?}")]
+    ReleaseDigest { sha256: String },
+    #[error("the content release claims a size of 0 bytes")]
+    EmptyRelease,
+    #[error(
+        "the content release claims {size} bytes, past the limit of \
+         {MAX_ARCHIVE_BYTES} that every client applies"
+    )]
+    ReleaseTooLarge { size: u64 },
+    #[error("the content release carries a \"sequence\" that is not a whole number")]
+    ReleaseSequence,
+    #[error("the content release carries a \"url\", and brainmaker derives the address itself")]
+    ReleaseUrl,
+    #[error(
+        "the manifest version {version:?} is not 1 to 64 characters of ASCII letters, \
+         digits, dots, hyphens, and plus signs, so every client would refuse it"
+    )]
+    Version { version: String },
+    #[error("the manifest names no platform")]
+    NoPlatform,
+    #[error("the platform {platform} has no \"sha256\" string")]
+    NoBuildDigest { platform: String },
+    #[error("the platform {platform} carries the invalid SHA-256 {sha256:?}")]
+    BuildDigest { platform: String, sha256: String },
+}
+
+/// A text that is not hexadecimal.
+#[derive(Debug, Error)]
+enum HexError {
+    #[error("the value has an odd number of characters")]
+    OddLength,
+    #[error("{0:?} is not a hexadecimal character")]
+    Character(char),
+}
+
+/// Names the step and the path in the error of a file operation.
+fn at(step: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> SignError {
+    let path = path.to_path_buf();
+    move |source| SignError::File { step, path, source }
+}
+
+/// The text of `error` and of each error under it, joined by colons.
+fn chain(error: &dyn std::error::Error) -> String {
+    use std::fmt::Write;
+
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        let _ = write!(text, ": {error}");
+        source = error.source();
+    }
+    text
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -100,13 +255,13 @@ fn main() -> ExitCode {
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error:#}");
+            eprintln!("error: {}", chain(&error));
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &[&str]) -> Result<()> {
+fn run(args: &[&str]) -> Result<(), SignError> {
     match args {
         [] | ["-h" | "--help"] => {
             print!("{HELP}");
@@ -125,34 +280,29 @@ fn run(args: &[&str]) -> Result<()> {
             Some(sequence),
         ),
         ["verify", envelope, keys @ ..] if !keys.is_empty() => verify(Path::new(envelope), keys),
-        _ => bail!("unknown arguments; run brainmaker-sign --help"),
+        _ => Err(SignError::Arguments),
     }
 }
 
 /// Writes a new key, and prints the public half.
-fn keygen(key_file: &Path) -> Result<()> {
+fn keygen(key_file: &Path) -> Result<(), SignError> {
     use std::io::Write;
 
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
-        .map_err(|_| anyhow::anyhow!("cannot generate a key"))?;
-    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
-        .map_err(|error| anyhow::anyhow!("cannot read the generated key: {error}"))?;
+    let pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| SignError::Generate)?;
+    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(SignError::GeneratedKey)?;
 
     let mut file = match create_owner_only(key_file) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            bail!(
-                "{} already exists. Signing with a new key needs a key rotation, \
-                 so move the old file aside on purpose.",
-                key_file.display()
-            );
+            return Err(SignError::KeyExists {
+                path: key_file.to_path_buf(),
+            });
         }
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot create {}", key_file.display()));
-        }
+        Err(error) => return Err(at("create", key_file)(error)),
     };
     file.write_all(hex(pkcs8.as_ref()).as_bytes())
-        .with_context(|| format!("cannot write {}", key_file.display()))?;
+        .map_err(at("write", key_file))?;
 
     println!("Wrote the private key to {}.", key_file.display());
     println!();
@@ -193,25 +343,25 @@ fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Signs a manifest and writes the envelope.
-fn sign(key: &str, manifest_file: &Path, envelope_file: &Path) -> Result<()> {
+fn sign(key: &str, manifest_file: &Path, envelope_file: &Path) -> Result<(), SignError> {
     let pair = load_key(key)?;
 
-    let payload = std::fs::read_to_string(manifest_file)
-        .with_context(|| format!("cannot read {}", manifest_file.display()))?;
+    let payload = std::fs::read_to_string(manifest_file).map_err(at("read", manifest_file))?;
 
     // Refuse to sign a file that brainmaker could not use. A signature over
     // broken JSON would fail only at the client, after publication.
-    check_manifest(&payload)
-        .with_context(|| format!("{} is not a usable manifest", manifest_file.display()))?;
+    check_manifest(&payload).map_err(|source| SignError::UnusableManifest {
+        path: manifest_file.to_path_buf(),
+        source,
+    })?;
 
     let envelope = Envelope {
         signature: hex(pair.sign(payload.as_bytes()).as_ref()),
         payload,
     };
 
-    let text = serde_json::to_string_pretty(&envelope).context("cannot write the envelope")?;
-    std::fs::write(envelope_file, format!("{text}\n"))
-        .with_context(|| format!("cannot write {}", envelope_file.display()))?;
+    let text = serde_json::to_string_pretty(&envelope).map_err(SignError::Envelope)?;
+    std::fs::write(envelope_file, format!("{text}\n")).map_err(at("write", envelope_file))?;
 
     println!(
         "Signed {} into {}.",
@@ -243,30 +393,30 @@ fn sign_content(
     hash: &str,
     envelope_file: &Path,
     sequence: Option<&str>,
-) -> Result<()> {
+) -> Result<(), SignError> {
     let pair = load_key(key)?;
 
     check_hash(hash)?;
     let sequence: u64 = match sequence {
-        Some(text) => text
-            .parse()
-            .map_err(|_| anyhow::anyhow!("the sequence {text:?} is not a whole number"))?,
+        Some(text) => text.parse().map_err(|_| SignError::Sequence {
+            given: text.to_string(),
+        })?,
         None => std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| anyhow::anyhow!("the clock reads a time before 1970"))?
+            .map_err(|_| SignError::Clock)?
             .as_secs(),
     };
-    let bytes =
-        std::fs::read(archive).with_context(|| format!("cannot read {}", archive.display()))?;
+    let bytes = std::fs::read(archive).map_err(at("read", archive))?;
     if bytes.is_empty() {
-        bail!("{} is empty", archive.display());
+        return Err(SignError::EmptyArchive {
+            archive: archive.to_path_buf(),
+        });
     }
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
-        bail!(
-            "{} is {} bytes, past the limit of {MAX_ARCHIVE_BYTES} that every client applies",
-            archive.display(),
-            bytes.len()
-        );
+        return Err(SignError::ArchiveTooLarge {
+            archive: archive.to_path_buf(),
+            size: bytes.len(),
+        });
     }
 
     let sha256 = hex(digest(&SHA256, &bytes).as_ref());
@@ -280,16 +430,15 @@ fn sign_content(
         "size_bytes": bytes.len(),
         "sequence": sequence,
     }))
-    .context("cannot write the content release")?;
+    .map_err(SignError::Release)?;
 
     let envelope = Envelope {
         signature: hex(pair.sign(payload.as_bytes()).as_ref()),
         payload,
     };
 
-    let text = serde_json::to_string_pretty(&envelope).context("cannot write the envelope")?;
-    std::fs::write(envelope_file, format!("{text}\n"))
-        .with_context(|| format!("cannot write {}", envelope_file.display()))?;
+    let text = serde_json::to_string_pretty(&envelope).map_err(SignError::Envelope)?;
+    std::fs::write(envelope_file, format!("{text}\n")).map_err(at("write", envelope_file))?;
 
     println!(
         "Signed {} ({} bytes, sha256 {sha256}, sequence {sequence}) into {}.",
@@ -307,9 +456,11 @@ fn sign_content(
 ///
 /// Eight alphanumeric ASCII characters, which is what synapsis derives from
 /// the first 8 characters of the archive digest.
-fn check_hash(hash: &str) -> Result<()> {
+fn check_hash(hash: &str) -> Result<(), PayloadError> {
     if hash.len() != HASH_LEN || !hash.chars().all(|c| c.is_ascii_alphanumeric()) {
-        bail!("the hash {hash:?} is not 8 alphanumeric ASCII characters");
+        return Err(PayloadError::Hash {
+            hash: hash.to_string(),
+        });
     }
     Ok(())
 }
@@ -318,29 +469,29 @@ fn check_hash(hash: &str) -> Result<()> {
 ///
 /// Run this before you publish. It catches a manifest signed with a key that no
 /// released binary trusts, which would otherwise stop every self-update.
-fn verify(envelope_file: &Path, keys: &[&str]) -> Result<()> {
-    let text = std::fs::read_to_string(envelope_file)
-        .with_context(|| format!("cannot read {}", envelope_file.display()))?;
-    let envelope: Envelope = serde_json::from_str(&text)
-        .with_context(|| format!("{} is not a signed envelope", envelope_file.display()))?;
+fn verify(envelope_file: &Path, keys: &[&str]) -> Result<(), SignError> {
+    let text = std::fs::read_to_string(envelope_file).map_err(at("read", envelope_file))?;
+    let envelope: Envelope =
+        serde_json::from_str(&text).map_err(|source| SignError::NotAnEnvelope {
+            path: envelope_file.to_path_buf(),
+            source,
+        })?;
 
-    let signature_bytes = decode_hex(envelope.signature.trim())
-        .context("the envelope carries a malformed signature")?;
+    let signature_bytes = decode_hex(envelope.signature.trim()).map_err(SignError::Signature)?;
     if signature_bytes.len() != 64 {
-        bail!(
-            "the signature is {} bytes, and an Ed25519 signature is 64",
-            signature_bytes.len()
-        );
+        return Err(SignError::SignatureLength {
+            size: signature_bytes.len(),
+        });
     }
 
     for (index, key) in keys.iter().enumerate() {
-        let key_bytes = decode_hex(key.trim())
-            .with_context(|| format!("public key {index} is not hexadecimal"))?;
+        let key_bytes =
+            decode_hex(key.trim()).map_err(|source| SignError::PublicKey { index, source })?;
         if key_bytes.len() != 32 {
-            bail!(
-                "public key {index} is {} bytes, and an Ed25519 public key is 32",
-                key_bytes.len()
-            );
+            return Err(SignError::PublicKeyLength {
+                index,
+                size: key_bytes.len(),
+            });
         }
 
         let public_key = UnparsedPublicKey::new(&signature::ED25519, key_bytes);
@@ -358,25 +509,31 @@ fn verify(envelope_file: &Path, keys: &[&str]) -> Result<()> {
         }
     }
 
-    bail!(
-        "{} verifies against none of the {} public key(s) given. \
-         Every brainmaker that carries those keys would refuse this envelope.",
-        envelope_file.display(),
-        keys.len()
-    )
+    Err(SignError::NoKeyAccepts {
+        envelope: envelope_file.to_path_buf(),
+        keys: keys.len(),
+    })
 }
 
 /// Reads the key from a file, or from [`KEY_ENV`] when `key` is `-`.
-fn load_key(key: &str) -> Result<Ed25519KeyPair> {
+fn load_key(key: &str) -> Result<Ed25519KeyPair, SignError> {
     let text = if key == "-" {
-        std::env::var(KEY_ENV).with_context(|| format!("{KEY_ENV} is not set"))?
+        std::env::var(KEY_ENV).map_err(|error| key_not_read(&error))?
     } else {
-        std::fs::read_to_string(key).with_context(|| format!("cannot read {key}"))?
+        std::fs::read_to_string(key).map_err(at("read", Path::new(key)))?
     };
 
-    let bytes = decode_hex(text.trim()).context("the signing key is not hexadecimal")?;
-    Ed25519KeyPair::from_pkcs8(&bytes)
-        .map_err(|error| anyhow::anyhow!("the signing key is not a PKCS#8 Ed25519 key: {error}"))
+    let bytes = decode_hex(text.trim()).map_err(SignError::KeyNotHex)?;
+    Ed25519KeyPair::from_pkcs8(&bytes).map_err(SignError::NotAKey)
+}
+
+/// The error for a variable that gave no key. It drops the value, which the
+/// error of the standard library holds and prints.
+fn key_not_read(error: &VarError) -> SignError {
+    match error {
+        VarError::NotPresent => SignError::KeyNotSet,
+        VarError::NotUnicode(_) => SignError::KeyNotText,
+    }
 }
 
 /// Names the shape of a signed payload, or fails when it is neither shape.
@@ -385,55 +542,65 @@ fn load_key(key: &str) -> Result<Ed25519KeyPair> {
 /// release. Both reach the same route pattern and the same signature check, so
 /// `verify` accepts either and says which it read. Guessing wrong would let a
 /// content release pass as a manifest.
-fn check_payload(text: &str) -> Result<&'static str> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).context("the signed payload is not valid JSON")?;
+fn check_payload(text: &str) -> Result<&'static str, PayloadError> {
+    let value: serde_json::Value = json(text, "the signed payload")?;
 
     if value.get("platforms").is_some() {
-        check_manifest(text).context("the signed payload is not a usable software manifest")?;
+        check_manifest(text).map_err(|source| PayloadError::Unusable {
+            kind: "software manifest",
+            source: Box::new(source),
+        })?;
         return Ok("a software manifest");
     }
     if value.get("sha256").is_some() {
-        check_content(text).context("the signed payload is not a usable content release")?;
+        check_content(text).map_err(|source| PayloadError::Unusable {
+            kind: "content release",
+            source: Box::new(source),
+        })?;
         return Ok("a content release");
     }
-    bail!(
-        "the signed payload is neither a software manifest, which carries \"platforms\", \
-         nor a content release, which carries \"sha256\""
-    )
+    Err(PayloadError::Unknown)
+}
+
+/// Parses `text`. `what` names it in the error.
+fn json(text: &str, what: &'static str) -> Result<serde_json::Value, PayloadError> {
+    serde_json::from_str(text).map_err(|source| PayloadError::NotJson { what, source })
 }
 
 /// Fails for a content release that brainmaker could not use.
-fn check_content(text: &str) -> Result<()> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).context("the content release is not valid JSON")?;
+fn check_content(text: &str) -> Result<(), PayloadError> {
+    let value: serde_json::Value = json(text, "the content release")?;
 
+    let missing = |field, kind| PayloadError::Missing {
+        what: "content release",
+        field,
+        kind,
+    };
     let hash = value
         .get("hash")
         .and_then(serde_json::Value::as_str)
-        .context("the content release has no \"hash\" string")?;
+        .ok_or_else(|| missing("hash", "string"))?;
     check_hash(hash)?;
 
     let sha256 = value
         .get("sha256")
         .and_then(serde_json::Value::as_str)
-        .context("the content release has no \"sha256\" string")?;
+        .ok_or_else(|| missing("sha256", "string"))?;
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!("the content release carries the invalid SHA-256 {sha256:?}");
+        return Err(PayloadError::ReleaseDigest {
+            sha256: sha256.to_string(),
+        });
     }
 
     let size = value
         .get("size_bytes")
         .and_then(serde_json::Value::as_u64)
-        .context("the content release has no \"size_bytes\" number")?;
+        .ok_or_else(|| missing("size_bytes", "number"))?;
     if size == 0 {
-        bail!("the content release claims a size of 0 bytes");
+        return Err(PayloadError::EmptyRelease);
     }
     if size > MAX_ARCHIVE_BYTES {
-        bail!(
-            "the content release claims {size} bytes, past the limit of \
-             {MAX_ARCHIVE_BYTES} that every client applies"
-        );
+        return Err(PayloadError::ReleaseTooLarge { size });
     }
 
     // The sequence is optional, because a client accepts a release from a
@@ -443,39 +610,42 @@ fn check_content(text: &str) -> Result<()> {
         .get("sequence")
         .is_some_and(|sequence| sequence.as_u64().is_none())
     {
-        bail!("the content release carries a \"sequence\" that is not a whole number");
+        return Err(PayloadError::ReleaseSequence);
     }
 
     // The client derives the download address from its own base URL, so a URL
     // here would be a URL the client ignores and an operator trusts.
     if value.get("url").is_some() {
-        bail!("the content release carries a \"url\", and brainmaker derives the address itself");
+        return Err(PayloadError::ReleaseUrl);
     }
     Ok(())
 }
 
 /// Fails when the manifest is not the shape brainmaker reads.
-fn check_manifest(text: &str) -> Result<()> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).context("the manifest is not valid JSON")?;
+fn check_manifest(text: &str) -> Result<(), PayloadError> {
+    let value: serde_json::Value = json(text, "the manifest")?;
 
+    let missing = |field, kind| PayloadError::Missing {
+        what: "manifest",
+        field,
+        kind,
+    };
     let version = value
         .get("version")
         .and_then(serde_json::Value::as_str)
-        .context("the manifest has no \"version\" string")?;
+        .ok_or_else(|| missing("version", "string"))?;
     if !usable_version(version) {
-        bail!(
-            "the manifest version {version:?} is not 1 to 64 characters of ASCII letters, \
-             digits, dots, hyphens, and plus signs, so every client would refuse it"
-        );
+        return Err(PayloadError::Version {
+            version: version.to_string(),
+        });
     }
 
     let platforms = value
         .get("platforms")
         .and_then(serde_json::Value::as_object)
-        .context("the manifest has no \"platforms\" object")?;
+        .ok_or_else(|| missing("platforms", "object"))?;
     if platforms.is_empty() {
-        bail!("the manifest names no platform");
+        return Err(PayloadError::NoPlatform);
     }
 
     // A build carries a checksum and nothing else. The client derives the
@@ -484,9 +654,14 @@ fn check_manifest(text: &str) -> Result<()> {
         let sum = build
             .get("sha256")
             .and_then(serde_json::Value::as_str)
-            .with_context(|| format!("the platform {key} has no \"sha256\" string"))?;
+            .ok_or_else(|| PayloadError::NoBuildDigest {
+                platform: key.clone(),
+            })?;
         if sum.len() != 64 || !sum.chars().all(|c| c.is_ascii_hexdigit()) {
-            bail!("the platform {key} carries the invalid SHA-256 {sum:?}");
+            return Err(PayloadError::BuildDigest {
+                platform: key.clone(),
+                sha256: sum.to_string(),
+            });
         }
     }
 
@@ -514,9 +689,9 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_hex(text: &str) -> Result<Vec<u8>> {
+fn decode_hex(text: &str) -> Result<Vec<u8>, HexError> {
     if !text.len().is_multiple_of(2) {
-        bail!("the value has an odd number of characters");
+        return Err(HexError::OddLength);
     }
 
     let mut out = Vec::with_capacity(text.len() / 2);
@@ -527,7 +702,7 @@ fn decode_hex(text: &str) -> Result<Vec<u8>> {
                 b'0'..=b'9' => half - b'0',
                 b'a'..=b'f' => half - b'a' + 10,
                 b'A'..=b'F' => half - b'A' + 10,
-                other => bail!("{:?} is not a hexadecimal character", *other as char),
+                other => return Err(HexError::Character(*other as char)),
             };
             byte = byte << 4 | value;
         }
@@ -651,7 +826,7 @@ mod tests {
         let error = check_manifest(&manifest("1.0.0 beta")).unwrap_err();
         assert!(
             error.to_string().contains("every client would refuse it"),
-            "{error:#}"
+            "{error}"
         );
     }
 
@@ -664,7 +839,7 @@ mod tests {
     fn refuses_a_manifest_with_no_platform() {
         let text = serde_json::json!({ "version": "0.2.0", "platforms": {} }).to_string();
         let error = check_manifest(&text).unwrap_err();
-        assert!(error.to_string().contains("names no platform"), "{error:#}");
+        assert!(error.to_string().contains("names no platform"), "{error}");
     }
 
     #[test]
@@ -695,7 +870,7 @@ mod tests {
         let error = check_content(&release(MAX_ARCHIVE_BYTES + 1)).unwrap_err();
         assert!(
             error.to_string().contains("every client applies"),
-            "{error:#}"
+            "{error}"
         );
     }
 
@@ -709,7 +884,7 @@ mod tests {
         })
         .to_string();
         let error = check_content(&text).unwrap_err();
-        assert!(error.to_string().contains("\"url\""), "{error:#}");
+        assert!(error.to_string().contains("\"url\""), "{error}");
     }
 
     #[test]
@@ -734,7 +909,7 @@ mod tests {
             let error = check_content(&release_with_sequence(&sample)).unwrap_err();
             assert!(
                 error.to_string().contains("\"sequence\""),
-                "the sequence {sample} gave: {error:#}"
+                "the sequence {sample} gave: {error}"
             );
         }
     }
@@ -809,7 +984,7 @@ mod tests {
                 run(&["sign-content", key, archive, "abcd1234", envelope, text]).unwrap_err();
             assert!(
                 error.to_string().contains("is not a whole number"),
-                "the sequence {text:?} gave: {error:#}"
+                "the sequence {text:?} gave: {error}"
             );
             assert!(
                 !envelope_path.exists(),
@@ -835,6 +1010,21 @@ mod tests {
         assert_eq!(decode_hex("00ff10AB").unwrap(), [0x00, 0xff, 0x10, 0xab]);
         assert!(decode_hex("0").is_err());
         assert!(decode_hex("0g").is_err());
+    }
+
+    #[test]
+    fn a_key_in_the_environment_reaches_no_error() {
+        let error = key_not_read(&VarError::NotUnicode("the-private-key".into()));
+        let shown = format!("{} {error:?}", chain(&error));
+        assert!(shown.contains("not valid unicode"), "got {shown}");
+        assert!(
+            !shown.contains("the-private-key"),
+            "the error holds the key"
+        );
+        assert_eq!(
+            chain(&key_not_read(&VarError::NotPresent)),
+            "BRAINMAKER_SIGNING_KEY is not set: environment variable not found"
+        );
     }
 
     #[test]
@@ -884,7 +1074,7 @@ mod tests {
         std::fs::write(&key_path, "an earlier key").unwrap();
 
         let error = keygen(&key_path).unwrap_err();
-        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert!(error.to_string().contains("already exists"), "{error}");
         assert_eq!(
             std::fs::read_to_string(&key_path).unwrap(),
             "an earlier key"

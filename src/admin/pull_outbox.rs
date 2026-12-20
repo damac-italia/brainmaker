@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::config::Config;
@@ -18,8 +17,8 @@ use crate::lock;
 use crate::outbox;
 use crate::remote;
 
+use super::AdminError;
 use super::rules::{check_client_id, check_operator, check_time, is_slug};
-use super::with_scope_hint;
 
 /// Notes that one page of `pull-outbox` asks for.
 const PAGE: u32 = 100;
@@ -87,19 +86,15 @@ pub struct Pulled {
 /// A note is never written over a file: a name that holds other bytes gets a
 /// number. A name that already holds the same bytes counts as written, so a
 /// run that stopped before its acknowledgement repeats safely.
-pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pulled> {
+pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pulled, AdminError> {
     if !dir.is_dir() {
-        bail!(
-            "{} is not a directory; nothing was written. Name the folder that collects the notes.",
-            dir.display()
-        );
+        return Err(AdminError::NotADirectory {
+            path: dir.to_path_buf(),
+        });
     }
     let lock_path = config.admin_lock_file();
     let Some(_lock) = lock::acquire(&lock_path, Duration::ZERO)? else {
-        bail!(
-            "another admin command holds {}; run this one when it ends",
-            lock_path.display()
-        );
+        return Err(AdminError::Busy { lock: lock_path });
     };
     // A run that was stopped cannot remove its temporary file. The lock means
     // that no other run owns one now.
@@ -165,20 +160,18 @@ fn remove_leftovers(dir: &Path) {
     }
 }
 
-fn fetch_page(config: &Config) -> Result<Vec<WaitingNote>> {
+fn fetch_page(config: &Config) -> Result<Vec<WaitingNote>, AdminError> {
     let url = config.admin_outbox_url(PAGE);
-    let body = remote::fetch_admin(config, &url, MAX_PAGE_BYTES).map_err(with_scope_hint)?;
-    let page: NotesPage = serde_json::from_str(&body)
-        .with_context(|| format!("{url} did not return the expected notes"))?;
+    let body = remote::fetch_admin(config, &url, MAX_PAGE_BYTES)?;
+    let page: NotesPage = remote::parsed(&body, &url, "the expected notes")?;
     Ok(page.notes)
 }
 
-fn ack(config: &Config, ids: &[String]) -> Result<u64> {
+fn ack(config: &Config, ids: &[String]) -> Result<u64, AdminError> {
     let url = config.admin_ack_url();
     let body = serde_json::json!({ "ids": ids }).to_string();
-    let answer = remote::post_admin(config, &url, &body, MAX_ACK_BYTES).map_err(with_scope_hint)?;
-    let acked: Acked = serde_json::from_str(&answer)
-        .with_context(|| format!("{url} did not return the expected answer"))?;
+    let answer = remote::post_admin(config, &url, &body, MAX_ACK_BYTES)?;
+    let acked: Acked = remote::parsed(&answer, &url, "the expected answer")?;
     Ok(acked.acked)
 }
 
@@ -648,10 +641,7 @@ mod tests {
 
         let error = pull_outbox(&config, &missing, &quiet).unwrap_err();
 
-        assert!(
-            format!("{error:#}").contains("not a directory"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("not a directory"), "{error}");
         assert!(server.received().is_empty(), "nothing was asked");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -667,8 +657,8 @@ mod tests {
         let error = pull_outbox(&config, &inbox, &quiet).unwrap_err();
 
         assert!(
-            format!("{error:#}").contains("another admin command"),
-            "{error:#}"
+            error.to_string().contains("another admin command"),
+            "{error}"
         );
         drop(held);
         fs::remove_dir_all(&dir).unwrap();
@@ -683,7 +673,7 @@ mod tests {
 
         let error = pull_outbox(&config, &inbox, &quiet).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = error.to_string();
         assert!(
             text.contains("this credential cannot read the outbox"),
             "{text}"

@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::Result;
 use serde_json::Value;
 
 use super::BLOCK_START;

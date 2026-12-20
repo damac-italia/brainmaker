@@ -56,12 +56,14 @@
 //! would run on every tool call in every project. `link` installs the
 //! `SessionStart` path only.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
 
-use crate::auth;
+use crate::auth::{self, AuthError};
 use crate::config::Config;
+use crate::files::FileError;
 use crate::outbox;
 use crate::schedule::{self, Agents, Runs};
 
@@ -93,8 +95,76 @@ const MARKER: &str = "brainmaker-link";
 /// Opens the block this module writes into `CLAUDE.md`.
 const BLOCK_START: &str = "<!-- brainmaker-link: start -->";
 
+/// Longest chain of symbolic links that a write follows.
+const MAX_LINKS: usize = 40;
+
 /// Closes that block.
 const BLOCK_END: &str = "<!-- brainmaker-link: end -->";
+
+/// Why `link` or `unlink` stopped.
+#[derive(Debug, Error)]
+pub enum LinkError {
+    #[error(
+        "cannot learn from the issuer which role this credential holds, so link changed nothing"
+    )]
+    Role(#[source] AuthError),
+    #[error("{} does not exist; run brainmaker sync first", path.display())]
+    NoContent { path: PathBuf },
+    #[error("cannot find the home directory")]
+    NoHome,
+    #[error("cannot find this program's own path")]
+    OwnPath(#[source] io::Error),
+    #[error("{} has no parent directory", path.display())]
+    NoParent { path: PathBuf },
+    #[error("{} has no file name", path.display())]
+    NoFileName { path: PathBuf },
+    #[error("the path {path:?} holds a control character, which a hook command cannot carry")]
+    ControlCharacter { path: String },
+    /// A file that exists and cannot be read is never taken as empty.
+    #[error("cannot read {} as text, so it stays as it is", path.display())]
+    NotText { path: PathBuf, source: io::Error },
+    #[error("{} passes through more than {MAX_LINKS} symbolic links", path.display())]
+    TooManyLinks { path: PathBuf },
+    #[error("{} is not a JSON object", path.display())]
+    NotAnObject {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("the \"hooks\" value in {} is not an object", path.display())]
+    HooksNotAnObject { path: PathBuf },
+    #[error("\"hooks.SessionStart\" in {} is not a list", path.display())]
+    NotAList { path: PathBuf },
+    #[error(
+        "{} holds a damaged brainmaker block: {starts} start marker(s) and {ends} end \
+         marker(s). Remove the lines that hold \"{MARKER}\" from the file by hand, then \
+         run the command again",
+        path.display()
+    )]
+    DamagedBlock {
+        path: PathBuf,
+        starts: usize,
+        ends: usize,
+    },
+    #[cfg(windows)]
+    #[error(
+        "cannot link {} to {}. Windows grants this to an administrator, or to any user \
+         with Developer Mode enabled",
+        target.display(),
+        skill.display()
+    )]
+    NotLinked {
+        target: PathBuf,
+        skill: PathBuf,
+        source: io::Error,
+    },
+    /// An entry of a skills directory that the system could not list.
+    #[error(transparent)]
+    Entry(io::Error),
+    #[error(transparent)]
+    Json(serde_json::Error),
+    #[error(transparent)]
+    File(#[from] FileError),
+}
 
 /// What one run changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -127,8 +197,8 @@ impl Report {
 }
 
 /// The Claude configuration directory, `~/.claude`.
-pub fn claude_dir() -> Result<PathBuf> {
-    let home = std::env::home_dir().context("cannot find the home directory")?;
+pub fn claude_dir() -> Result<PathBuf, LinkError> {
+    let home = std::env::home_dir().ok_or(LinkError::NoHome)?;
     Ok(home.join(".claude"))
 }
 
@@ -141,7 +211,7 @@ pub fn link(
     claude: &Path,
     agents: Option<&Agents>,
     log: &dyn Fn(&str),
-) -> Result<Report> {
+) -> Result<Report, LinkError> {
     if collects_without_sending(config)? {
         let program = install_program(config)?;
         let prefix = command_prefix(&program, Some(config.root()))?;
@@ -150,10 +220,7 @@ pub fn link(
 
     let content = config.content_dir();
     if !content.is_dir() {
-        bail!(
-            "{} does not exist; run brainmaker sync first",
-            content.display()
-        );
+        return Err(LinkError::NoContent { path: content });
     }
 
     let mut report = Report::default();
@@ -177,14 +244,12 @@ pub fn link(
 /// The `outbox:write` request goes out only when `outbox:read` was granted, so
 /// an operator's `link` asks the issuer once. Any failure but `invalid_scope`
 /// is an error, and `link` then changes nothing.
-fn collects_without_sending(config: &Config) -> Result<bool> {
-    let check = || -> Result<bool> {
+fn collects_without_sending(config: &Config) -> Result<bool, LinkError> {
+    let check = || -> Result<bool, AuthError> {
         Ok(auth::grants(config, auth::SCOPE_OUTBOX_READ)?
             && !auth::grants(config, auth::SCOPE_OUTBOX_WRITE)?)
     };
-    check().context(
-        "cannot learn from the issuer which role this credential holds, so link changed nothing",
-    )
+    check().map_err(LinkError::Role)
 }
 
 /// The admin's install: the agent that runs `self-update` alone, and no
@@ -199,7 +264,7 @@ fn link_admin(
     agents: Option<&Agents>,
     prefix: &str,
     log: &dyn Fn(&str),
-) -> Result<Report> {
+) -> Result<Report, LinkError> {
     log("This credential collects the notes and sends none, so link connects nothing to Claude.");
     let content = config.content_dir();
     let mut report = Report::default();
@@ -231,7 +296,7 @@ pub fn unlink(
     claude: &Path,
     agents: Option<&Agents>,
     log: &dyn Fn(&str),
-) -> Result<Report> {
+) -> Result<Report, LinkError> {
     let report = remove_bridge(&config.content_dir(), claude, agents)?;
     describe(&report, false, log);
     Ok(report)
@@ -241,7 +306,11 @@ pub fn unlink(
 ///
 /// `uninstall` calls this rather than [`unlink`]: it reads no settings, so it
 /// holds no [`Config`], and it reports the bridge together with the root.
-pub fn remove_bridge(content: &Path, claude: &Path, agents: Option<&Agents>) -> Result<Report> {
+pub fn remove_bridge(
+    content: &Path,
+    claude: &Path,
+    agents: Option<&Agents>,
+) -> Result<Report, LinkError> {
     let mut report = Report::default();
     // The agent goes first: it runs the program copy, which uninstall removes
     // next, and an hourly run in between would fail on the missing file.
@@ -386,8 +455,8 @@ mod tests {
         let error = link(&config, &claude, Some(&agents), &quiet).unwrap_err();
 
         assert!(
-            format!("{error:#}").contains("so link changed nothing"),
-            "{error:#}"
+            error.to_string().contains("so link changed nothing"),
+            "{error}"
         );
         assert!(!claude.exists());
         assert!(!agents.plist().exists());

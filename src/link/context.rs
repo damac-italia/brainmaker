@@ -5,9 +5,9 @@
 
 use std::fs;
 
-use anyhow::Result;
 use serde_json::json;
 
+use super::LinkError;
 use crate::config::Config;
 use crate::outbox;
 
@@ -44,7 +44,7 @@ const CONTEXT_FILES: [(&str, &str, usize); 4] = [
 ///
 /// Claude reads `hookSpecificOutput.additionalContext` and puts the string in
 /// front of the model before the first user turn.
-pub fn session_context(config: &Config) -> Result<String> {
+pub fn session_context(config: &Config) -> Result<String, LinkError> {
     use std::fmt::Write as _;
 
     let content = config.content_dir();
@@ -89,7 +89,7 @@ pub fn session_context(config: &Config) -> Result<String> {
             "additionalContext": full,
         }
     });
-    Ok(serde_json::to_string(&value)?)
+    serde_json::to_string(&value).map_err(LinkError::Json)
 }
 
 /// The part of the session context that tells Claude who the operator is and

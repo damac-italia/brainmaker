@@ -2,7 +2,7 @@
 
 //! The routes of the two APIs, and the checks that a configured route passes.
 
-use anyhow::{Result, bail};
+use thiserror::Error;
 
 use crate::provision;
 
@@ -38,6 +38,22 @@ pub(super) const DEFAULT_ADMIN_OUTBOX_PATH: &str = "admin/outbox";
 
 /// Default route of the fleet view.
 pub(super) const DEFAULT_ADMIN_CLIENTS_PATH: &str = "admin/clients";
+
+/// A route that must not go into a URL.
+#[derive(Debug, Error)]
+pub enum RouteError {
+    #[error("{key} is empty")]
+    Empty { key: &'static str },
+    #[error(
+        "{key} must be a route under the base URL, not a whole URL, got {value:?}. \
+         Put the scheme and the host in {API_BASE_ENV}."
+    )]
+    WholeUrl { key: &'static str, value: String },
+    #[error("{key} holds a \"..\" segment, which would leave the base URL, got {value:?}")]
+    Parent { key: &'static str, value: String },
+    #[error("{key} holds a space or a character we cannot put in a URL, got {value:?}")]
+    Unsendable { key: &'static str, value: String },
+}
 
 /// The ten routes this client asks for, each relative to a base URL.
 ///
@@ -80,7 +96,7 @@ impl Routes {
     ///
     /// `value` returns the configured route for a key, or `None` for the
     /// default.
-    pub fn load(value: impl Fn(&str) -> Option<String>) -> Result<Self> {
+    pub fn load(value: impl Fn(&str) -> Option<String>) -> Result<Self, RouteError> {
         let mut routes = Routes::default();
         for key in provision::ROUTE_KEYS {
             let Some(raw) = value(key) else { continue };
@@ -108,23 +124,30 @@ impl Routes {
 /// A route joins a base URL that the TLS rule already accepted. It must
 /// therefore stay under that base: an absolute URL would move the request to
 /// another host, and a `..` segment would climb out of the base path.
-fn check_route(key: &str, value: &str) -> Result<String> {
+fn check_route(key: &'static str, value: &str) -> Result<String, RouteError> {
     let route = value.trim().trim_start_matches('/');
+    let given = || value.to_string();
 
     if route.is_empty() {
-        bail!("{key} is empty");
+        return Err(RouteError::Empty { key });
     }
     if value.contains("://") {
-        bail!(
-            "{key} must be a route under the base URL, not a whole URL, got {value:?}. \
-             Put the scheme and the host in {API_BASE_ENV}."
-        );
+        return Err(RouteError::WholeUrl {
+            key,
+            value: given(),
+        });
     }
     if route.split('/').any(|segment| segment == "..") {
-        bail!("{key} holds a \"..\" segment, which would leave the base URL, got {value:?}");
+        return Err(RouteError::Parent {
+            key,
+            value: given(),
+        });
     }
     if !route.chars().all(|c| matches!(c, '!'..='~')) {
-        bail!("{key} holds a space or a character we cannot put in a URL, got {value:?}");
+        return Err(RouteError::Unsendable {
+            key,
+            value: given(),
+        });
     }
 
     Ok(route.to_string())

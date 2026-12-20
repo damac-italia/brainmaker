@@ -8,9 +8,70 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
 
-use crate::url;
+use crate::files::{FileContext, FileError};
+use crate::url::{self, BaseUrlError};
+
+/// A provisioning file, or a set of settings, that this program cannot use.
+#[derive(Debug, Error)]
+pub enum ProvisionError {
+    #[error("the provisioning file has no {KEY_API_BASE} line")]
+    NoBase,
+    #[error("{key} has leading or trailing whitespace")]
+    Whitespace { key: &'static str },
+    #[error(transparent)]
+    BaseUrl(#[from] BaseUrlError),
+    #[error(
+        "{old} is now called {new}. Rename the key, or ask your administrator for a new brainmaker.env file."
+    )]
+    Renamed {
+        old: &'static str,
+        new: &'static str,
+    },
+    #[error(
+        "{KEY_LEGACY_TOKEN} is no longer read. The server now issues a short-lived \
+         token, so the configuration needs {}. Ask your administrator for a new \
+         brainmaker.env file.",
+        CREDENTIAL_KEYS.join(", ")
+    )]
+    LegacyToken,
+    #[error(
+        "the configuration has {} but not {}. Supply all three keys, or none of them.",
+        present.join(", "),
+        missing.join(", ")
+    )]
+    HalfCredential {
+        present: Vec<&'static str>,
+        missing: Vec<&'static str>,
+    },
+    /// The line has no `=`, so it assigns no value to a key.
+    #[error("line {line} is not KEY=VALUE: {text:?}")]
+    NotKeyValue { line: usize, text: String },
+    #[error("line {line} has an empty key")]
+    EmptyKey { line: usize },
+    #[error("line {line} has the invalid key {key:?}")]
+    InvalidKey { line: usize, key: String },
+    #[error("the provisioning file holds no KEY=VALUE line")]
+    Empty,
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("{} is {size} bytes, larger than the limit of {MAX_BYTES} bytes", path.display())]
+    TooLarge { path: PathBuf, size: u64 },
+    #[error("cannot parse {}", path.display())]
+    Parse {
+        path: PathBuf,
+        source: Box<ProvisionError>,
+    },
+    #[error("{} is not a usable provisioning file", path.display())]
+    Unusable {
+        path: PathBuf,
+        source: Box<ProvisionError>,
+    },
+    /// `by` is the option or the variable that names the file.
+    #[error("{by} names {path}, which is not a file")]
+    NotAFile { by: &'static str, path: String },
+}
 
 /// Required. Base of every content and software route, with no trailing slash.
 ///
@@ -179,20 +240,22 @@ impl Settings {
     }
 
     /// Fails when a required key is absent or unusable.
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<(), ProvisionError> {
         check_renamed_keys(|key| self.value(key).is_some())?;
 
         let Some(base) = self.api_base() else {
-            bail!("the provisioning file has no {KEY_API_BASE} line");
+            return Err(ProvisionError::NoBase);
         };
         if base.trim() != base {
-            bail!("{KEY_API_BASE} has leading or trailing whitespace");
+            return Err(ProvisionError::Whitespace { key: KEY_API_BASE });
         }
         url::check_base_url(KEY_API_BASE, base)?;
 
         if let Some(endpoint) = self.jwt_endpoint() {
             if endpoint.trim() != endpoint {
-                bail!("{KEY_JWT_ENDPOINT} has leading or trailing whitespace");
+                return Err(ProvisionError::Whitespace {
+                    key: KEY_JWT_ENDPOINT,
+                });
             }
             url::check_base_url(KEY_JWT_ENDPOINT, endpoint)?;
         }
@@ -207,12 +270,10 @@ impl Settings {
 /// Fails when a source still carries a key under its old name.
 ///
 /// `present` reports whether one key holds a non-empty value.
-pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<()> {
+pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<(), ProvisionError> {
     for (old, new) in RENAMED_KEYS {
         if present(old) && !present(new) {
-            bail!(
-                "{old} is now called {new}. Rename the key, or ask your administrator for a new brainmaker.env file."
-            );
+            return Err(ProvisionError::Renamed { old, new });
         }
     }
     Ok(())
@@ -225,8 +286,11 @@ pub fn check_renamed_keys(present: impl Fn(&str) -> bool) -> Result<()> {
 ///
 /// All three keys, or none of them, is usable. None of them means brainmaker
 /// sends no `Authorization` header, which suits a local test server.
-pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>) -> Result<()> {
-    let missing: Vec<&str> = CREDENTIAL_KEYS
+pub fn check_credential_set(
+    present: impl Fn(&str) -> bool,
+    legacy: Option<&str>,
+) -> Result<(), ProvisionError> {
+    let missing: Vec<&'static str> = CREDENTIAL_KEYS
         .into_iter()
         .filter(|key| !present(key))
         .collect();
@@ -237,25 +301,18 @@ pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>
 
     if missing.len() == CREDENTIAL_KEYS.len() {
         if legacy.is_some() {
-            bail!(
-                "{KEY_LEGACY_TOKEN} is no longer read. The server now issues a short-lived \
-                 token, so the configuration needs {}. Ask your administrator for a new \
-                 brainmaker.env file.",
-                CREDENTIAL_KEYS.join(", ")
-            );
+            return Err(ProvisionError::LegacyToken);
         }
         return Ok(());
     }
 
-    bail!(
-        "the configuration has {} but not {}. Supply all three keys, or none of them.",
-        CREDENTIAL_KEYS
+    Err(ProvisionError::HalfCredential {
+        present: CREDENTIAL_KEYS
             .into_iter()
             .filter(|key| present(key))
-            .collect::<Vec<_>>()
-            .join(", "),
-        missing.join(", ")
-    )
+            .collect(),
+        missing,
+    })
 }
 
 /// Parses `KEY=VALUE` text.
@@ -263,7 +320,7 @@ pub fn check_credential_set(present: impl Fn(&str) -> bool, legacy: Option<&str>
 /// The parser skips blank lines and lines that start with `#`. It accepts an
 /// optional `export ` prefix, and it strips one pair of matching single or
 /// double quotes from a value.
-pub fn parse(text: &str) -> Result<Settings> {
+pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
     let mut values = BTreeMap::new();
 
     for (index, raw) in text.lines().enumerate() {
@@ -275,25 +332,31 @@ pub fn parse(text: &str) -> Result<Settings> {
         let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
 
         let Some((key, value)) = line.split_once('=') else {
-            bail!("line {} is not KEY=VALUE: {raw:?}", index + 1);
+            return Err(ProvisionError::NotKeyValue {
+                line: index + 1,
+                text: raw.to_string(),
+            });
         };
 
         let key = key.trim();
         if key.is_empty() {
-            bail!("line {} has an empty key", index + 1);
+            return Err(ProvisionError::EmptyKey { line: index + 1 });
         }
         if !key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         {
-            bail!("line {} has the invalid key {key:?}", index + 1);
+            return Err(ProvisionError::InvalidKey {
+                line: index + 1,
+                key: key.to_string(),
+            });
         }
 
         values.insert(key.to_string(), unquote(value.trim()).to_string());
     }
 
     if values.is_empty() {
-        bail!("the provisioning file holds no KEY=VALUE line");
+        return Err(ProvisionError::Empty);
     }
 
     Ok(Settings { values })
@@ -310,23 +373,26 @@ fn unquote(value: &str) -> &str {
 }
 
 /// Reads and parses a provisioning file.
-pub fn read(path: &Path) -> Result<Settings> {
-    let size = std::fs::metadata(path)
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .len();
+pub fn read(path: &Path) -> Result<Settings, ProvisionError> {
+    let size = std::fs::metadata(path).at("read", path)?.len();
     if size > MAX_BYTES {
-        bail!(
-            "{} is {size} bytes, larger than the limit of {MAX_BYTES} bytes",
-            path.display()
-        );
+        return Err(ProvisionError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+        });
     }
 
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let settings = parse(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+    let text = std::fs::read_to_string(path).at("read", path)?;
+    let settings = parse(&text).map_err(|source| ProvisionError::Parse {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
     settings
         .validate()
-        .with_context(|| format!("{} is not a usable provisioning file", path.display()))?;
+        .map_err(|source| ProvisionError::Unusable {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
     Ok(settings)
 }
 
@@ -345,10 +411,13 @@ pub fn read(path: &Path) -> Result<Settings> {
 /// hook runs `sync` inside whatever project is open, and once the settings are
 /// sealed, a file of that name in a project must not be imported over them and
 /// deleted. A later change of endpoint goes through steps 1 to 3.
-pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf>> {
+pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf>, ProvisionError> {
     if let Some(path) = explicit {
         if !path.is_file() {
-            bail!("--config names {}, which is not a file", path.display());
+            return Err(ProvisionError::NotAFile {
+                by: "--config",
+                path: path.display().to_string(),
+            });
         }
         return Ok(Some(path.to_path_buf()));
     }
@@ -356,7 +425,10 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
     if let Ok(value) = std::env::var(CONFIG_PATH_ENV) {
         let path = PathBuf::from(&value);
         if !path.is_file() {
-            bail!("{CONFIG_PATH_ENV} names {value}, which is not a file");
+            return Err(ProvisionError::NotAFile {
+                by: CONFIG_PATH_ENV,
+                path: value,
+            });
         }
         return Ok(Some(path));
     }

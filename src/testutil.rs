@@ -588,7 +588,8 @@ mod tests {
         );
         for expected in ["HTTP 429", "HTTP 500", "HTTP 500"] {
             let error = crate::remote::fetch_text(&config, &url, 1024).unwrap_err();
-            assert!(format!("{error:#}").contains(expected), "got {error:#}");
+            let text = crate::cause::chain(&error);
+            assert!(text.contains(expected), "got {text}");
         }
 
         fs::remove_dir_all(&dir).unwrap();

@@ -27,6 +27,7 @@ mod commands;
 mod config;
 mod diagnostics;
 mod digest;
+mod files;
 mod link;
 mod lock;
 mod outbox;
@@ -47,12 +48,11 @@ mod version;
 
 use std::process::ExitCode;
 
-use anyhow::Result;
-
+use cause::chain;
 use cli::{Action, Args, Command, Flag};
 use commands::{
-    Recorded, admin_diagnose, admin_pull_outbox, admin_retire, admin_status, admin_syncs, agents,
-    push, record, self_update, status, sync_command, uninstall,
+    CommandError, Recorded, admin_diagnose, admin_pull_outbox, admin_retire, admin_status,
+    admin_syncs, agents, push, record, self_update, status, sync_command, uninstall,
 };
 use config::Config;
 
@@ -86,10 +86,10 @@ fn execute(raw: impl Iterator<Item = String>) -> Result<(), String> {
         Action::Run(args) => *args,
     };
 
-    run(&args).map_err(|error| format!("{error:#}"))
+    run(&args).map_err(|error| chain(&error))
 }
 
-fn run(args: &Args) -> Result<()> {
+fn run(args: &Args) -> Result<(), CommandError> {
     let quiet = args.has(Flag::Quiet);
     // With --json, standard output holds the document and nothing else, so
     // every other line goes to standard error.
@@ -159,7 +159,8 @@ fn run(args: &Args) -> Result<()> {
                 run.failed(diagnostics::Code::UpdateFailed, error);
             }
             run.save(&config);
-            updated
+            updated?;
+            Ok(())
         }
         Command::Sync => sync_command(&config, args, &log),
         Command::Push => push(&config, &log),

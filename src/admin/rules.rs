@@ -3,24 +3,21 @@
 //! Checks of the values that the admin commands read from the server: a
 //! time, a client ID, and an operator name.
 
-use anyhow::{Result, bail};
-
-use crate::remote;
+use super::AdminError;
 
 /// Longest client ID, as the issuer allows it.
-const MAX_CLIENT_ID_LEN: usize = 100;
+pub(super) const MAX_CLIENT_ID_LEN: usize = 100;
 
 /// Longest operator name and longest flag.
-const MAX_NAME_LEN: usize = 32;
+pub(super) const MAX_NAME_LEN: usize = 32;
 
 /// Fails for a time that is not `YYYY-MM-DDTHH:MM:SS+HH:MM`, or `-HH:MM`.
-pub fn check_time(value: &str, what: &str) -> Result<()> {
+pub fn check_time(value: &str, what: &str) -> Result<(), AdminError> {
     if instant(value).is_none() {
-        bail!(
-            "the server sent {what} as {:?}, which is not a time such as \
-             2026-09-29T21:00:00+02:00",
-            remote::printable(value)
-        );
+        return Err(AdminError::Time {
+            what: what.to_string(),
+            value: value.to_string(),
+        });
     }
     Ok(())
 }
@@ -81,29 +78,26 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 /// The issuer's rule for a client ID: 3 to 100 characters of lowercase ASCII
 /// letters, digits, `.`, `_`, and `-`. The ID becomes a path segment.
-pub fn check_client_id(value: &str) -> Result<()> {
+pub fn check_client_id(value: &str) -> Result<(), AdminError> {
     let ok = (3..=MAX_CLIENT_ID_LEN).contains(&value.len())
         && value.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         });
     if !ok {
-        bail!(
-            "the client ID {:?} is not 3 to {MAX_CLIENT_ID_LEN} characters of lowercase letters, \
-             digits, '.', '_', and '-'",
-            remote::printable(value)
-        );
+        return Err(AdminError::ClientId {
+            value: value.to_string(),
+        });
     }
     Ok(())
 }
 
 /// The operator rule: 1 to 32 lowercase ASCII letters, digits, and `-`,
 /// starting with a letter or a digit.
-pub fn check_operator(value: &str) -> Result<()> {
+pub fn check_operator(value: &str) -> Result<(), AdminError> {
     if !is_slug(value) {
-        bail!(
-            "the operator {:?} is not 1 to {MAX_NAME_LEN} lowercase letters, digits, and '-'",
-            remote::printable(value)
-        );
+        return Err(AdminError::Operator {
+            value: value.to_string(),
+        });
     }
     Ok(())
 }

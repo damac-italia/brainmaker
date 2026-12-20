@@ -39,10 +39,10 @@ required-features = ["sign"]
 sign = []
 
 [dependencies]
-anyhow = { version = "=1.0.105", default-features = false, features = ["std"] }
 ring = { version = "=0.17.14", default-features = false, features = ["alloc", "dev_urandom_fallback"] }
 serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["preserve_order", "std"] }
+thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
 # 3.5.2 is the newest release whose own features select ring for TLS. From 3.6
 # on, they select aws-lc-rs, a second crypto library.
 ureq = { version = "=3.5.2", default-features = false, features = ["gzip", "rustls"] }

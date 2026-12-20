@@ -25,10 +25,36 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use ring::aead::{self, BoundKey, NONCE_LEN};
 use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
+use thiserror::Error;
+
+use crate::files::{FileContext, FileError};
+
+/// A store that cannot be sealed or opened. No variant holds a value of the
+/// store, or the key.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("cannot derive the configuration key")]
+    DeriveKey,
+    #[error("cannot read random bytes for the nonce")]
+    Random,
+    #[error("cannot build the encryption key")]
+    BuildKey,
+    #[error("cannot encrypt the configuration")]
+    Encrypt,
+    #[error("the stored configuration is truncated")]
+    Truncated,
+    #[error("the stored configuration does not carry the expected header")]
+    Header,
+    #[error(
+        "cannot decrypt the stored configuration. It was written by a different \
+         build of brainmaker, or on a different machine, or it is damaged. \
+         Run brainmaker again with the provisioning file to rewrite it."
+    )]
+    Decrypt,
+}
 
 /// File header. It also serves as the additional authenticated data, so a file
 /// from a different format version fails to open rather than misparsing.
@@ -66,37 +92,36 @@ impl hkdf::KeyType for Len {
 }
 
 /// Derives the file key from the compiled-in secret and the machine identity.
-fn derive_key() -> Result<[u8; 32]> {
+fn derive_key() -> Result<[u8; 32], StoreError> {
     let machine = machine_id();
     let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, machine.as_bytes());
     let prk = salt.extract(embedded_key().as_bytes());
     let okm = prk
         .expand(&[INFO], Len(32))
-        .map_err(|_| anyhow::anyhow!("cannot derive the configuration key"))?;
+        .map_err(|_| StoreError::DeriveKey)?;
 
     let mut key = [0u8; 32];
-    okm.fill(&mut key)
-        .map_err(|_| anyhow::anyhow!("cannot derive the configuration key"))?;
+    okm.fill(&mut key).map_err(|_| StoreError::DeriveKey)?;
     Ok(key)
 }
 
 /// Encrypts `plaintext` into the stored file format.
-pub fn seal(plaintext: &[u8]) -> Result<Vec<u8>> {
+pub fn seal(plaintext: &[u8]) -> Result<Vec<u8>, StoreError> {
     let key = derive_key()?;
 
     let mut nonce_bytes = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce_bytes)
-        .map_err(|_| anyhow::anyhow!("cannot read random bytes for the nonce"))?;
+        .map_err(|_| StoreError::Random)?;
 
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
-        .map_err(|_| anyhow::anyhow!("cannot build the encryption key"))?;
+    let unbound =
+        aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| StoreError::BuildKey)?;
     let mut sealing = aead::SealingKey::new(unbound, OneNonce::new(nonce_bytes));
 
     let mut buffer = plaintext.to_vec();
     sealing
         .seal_in_place_append_tag(aead::Aad::from(MAGIC), &mut buffer)
-        .map_err(|_| anyhow::anyhow!("cannot encrypt the configuration"))?;
+        .map_err(|_| StoreError::Encrypt)?;
 
     let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + buffer.len());
     out.extend_from_slice(MAGIC);
@@ -110,33 +135,27 @@ pub fn seal(plaintext: &[u8]) -> Result<Vec<u8>> {
 /// The function fails when the file is truncated, when it came from another
 /// machine, when it came from a binary built with a different key, or when
 /// anything altered it.
-pub fn open(stored: &[u8]) -> Result<Vec<u8>> {
+pub fn open(stored: &[u8]) -> Result<Vec<u8>, StoreError> {
     let header = MAGIC.len() + NONCE_LEN;
     if stored.len() <= header {
-        bail!("the stored configuration is truncated");
+        return Err(StoreError::Truncated);
     }
     if &stored[..MAGIC.len()] != MAGIC {
-        bail!("the stored configuration does not carry the expected header");
+        return Err(StoreError::Header);
     }
 
     let mut nonce_bytes = [0u8; NONCE_LEN];
     nonce_bytes.copy_from_slice(&stored[MAGIC.len()..header]);
 
     let key = derive_key()?;
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, &key)
-        .map_err(|_| anyhow::anyhow!("cannot build the encryption key"))?;
+    let unbound =
+        aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| StoreError::BuildKey)?;
     let mut opening = aead::OpeningKey::new(unbound, OneNonce::new(nonce_bytes));
 
     let mut buffer = stored[header..].to_vec();
     let plaintext = opening
         .open_in_place(aead::Aad::from(MAGIC), &mut buffer)
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "cannot decrypt the stored configuration. It was written by a different \
-                 build of brainmaker, or on a different machine, or it is damaged. \
-                 Run brainmaker again with the provisioning file to rewrite it."
-            )
-        })?;
+        .map_err(|_| StoreError::Decrypt)?;
 
     Ok(plaintext.to_vec())
 }
@@ -303,36 +322,33 @@ pub fn temporary_path(path: &Path) -> PathBuf {
 }
 
 /// Writes `bytes` so that only the owner can read the file.
-pub fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).at("create the directory", parent)?;
         #[cfg(unix)]
         restrict_directory(parent)?;
     }
 
     // Write through a temporary file, so a crash never leaves a partial file.
     let temp = temporary_path(path);
-    std::fs::write(&temp, bytes).with_context(|| format!("cannot write {}", temp.display()))?;
+    std::fs::write(&temp, bytes).at("write", &temp)?;
     #[cfg(unix)]
     restrict_file(&temp)?;
-    std::fs::rename(&temp, path)
-        .with_context(|| format!("cannot rename {} to {}", temp.display(), path.display()))?;
+    std::fs::rename(&temp, path).between("rename", &temp, path)?;
     Ok(())
 }
 
 #[cfg(unix)]
-fn restrict_directory(path: &Path) -> Result<()> {
+fn restrict_directory(path: &Path) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("cannot restrict the directory {}", path.display()))
+        .at("restrict the directory", path)
 }
 
 #[cfg(unix)]
-fn restrict_file(path: &Path) -> Result<()> {
+fn restrict_file(path: &Path) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("cannot restrict {}", path.display()))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).at("restrict", path)
 }
 
 #[cfg(test)]

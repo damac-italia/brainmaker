@@ -3,7 +3,6 @@
 //! Reads the sync log of one client or of an operator's clients, and prints
 //! each sync as one line.
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -11,7 +10,7 @@ use crate::remote;
 
 use super::fleet::{Selector, fleet};
 use super::rules::{check_client_id, check_operator, check_time, instant};
-use super::{MAX_REPORT_BYTES, with_scope_hint};
+use super::{AdminError, MAX_REPORT_BYTES};
 
 /// Body of `GET {base}/admin/clients/<client_id>/syncs`.
 #[derive(Debug, Deserialize)]
@@ -49,7 +48,11 @@ pub struct ClientSync {
 }
 
 /// Reads the newest `limit` syncs of the selected clients, newest first.
-pub fn syncs(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<ClientSync>> {
+pub fn syncs(
+    config: &Config,
+    selector: &Selector,
+    limit: u32,
+) -> Result<Vec<ClientSync>, AdminError> {
     let client_ids = match selector {
         Selector::Client(client_id) => {
             check_client_id(client_id)?;
@@ -64,7 +67,9 @@ pub fn syncs(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<Cli
                 .map(|client| client.id)
                 .collect();
             if ids.is_empty() {
-                bail!("the server registers no client to {operator}");
+                return Err(AdminError::NoClientOf {
+                    operator: operator.clone(),
+                });
             }
             ids
         }
@@ -73,9 +78,8 @@ pub fn syncs(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<Cli
     let mut rows = Vec::new();
     for client_id in client_ids {
         let url = config.admin_syncs_url(&client_id, limit);
-        let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES).map_err(with_scope_hint)?;
-        let page: SyncPage = serde_json::from_str(&body)
-            .with_context(|| format!("{url} did not return the expected sync log"))?;
+        let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES)?;
+        let page: SyncPage = remote::parsed(&body, &url, "the expected sync log")?;
         for row in page.syncs {
             check_time(&row.at, "at")?;
             rows.push(ClientSync {
@@ -215,10 +219,7 @@ mod tests {
 
         let error = syncs(&config, &Selector::Operator("nobody".into()), 50).unwrap_err();
 
-        assert!(
-            format!("{error:#}").contains("no client to nobody"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("no client to nobody"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

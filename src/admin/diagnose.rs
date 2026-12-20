@@ -3,22 +3,21 @@
 //! Reads the diagnostics of each selected client from the server, checks the
 //! values that are not words of a fixed list, and names the findings.
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::cause::{self, Cause};
+use crate::cause::Cause;
 use crate::config::{Config, validate_hash};
 use crate::diagnostics::{Agent, Code, Command};
 use crate::link::Presence;
 use crate::outbox::Rule;
-use crate::remote;
+use crate::remote::{self, RemoteError};
 use crate::version;
 
 use super::findings::findings;
 use super::fleet::{Selector, selected};
 use super::removal_view::{Removal, removal_of};
 use super::rules::check_time;
-use super::{MAX_REPORT_BYTES, with_scope_hint};
+use super::{AdminError, MAX_REPORT_BYTES};
 
 /// Body of `GET {base}/admin/clients/<client_id>/diagnostics`. Any other
 /// shape fails the command, as for the fleet view.
@@ -157,16 +156,18 @@ pub struct Diagnosis {
 /// The fleet view gives the clients of an operator, and what the server saw
 /// of each one. The client sent the rest itself: this command asks no client
 /// for anything.
-pub fn diagnose(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<Diagnosis>> {
+pub fn diagnose(
+    config: &Config,
+    selector: &Selector,
+    limit: u32,
+) -> Result<Vec<Diagnosis>, AdminError> {
     selected(config, selector)?
         .into_iter()
         .map(|client| {
             let url = config.admin_diagnostics_url(&client.id, limit);
-            let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES)
-                .map_err(with_scope_hint)
-                .map_err(with_route_hint)?;
-            let found: Diagnostics = serde_json::from_str(&body)
-                .with_context(|| format!("{url} did not return the expected diagnostics"))?;
+            let body =
+                remote::fetch_admin(config, &url, MAX_REPORT_BYTES).map_err(with_route_hint)?;
+            let found: Diagnostics = remote::parsed(&body, &url, "the expected diagnostics")?;
             check_diagnostics(&found, &client.id)?;
             // Only a retired client can have a removal order, so the others
             // cost no request.
@@ -197,28 +198,27 @@ pub fn diagnose(config: &Config, selector: &Selector, limit: u32) -> Result<Vec<
 }
 
 /// Says that a server older than the diagnostics route answers 404 too.
-fn with_route_hint(error: anyhow::Error) -> anyhow::Error {
-    if cause::of(&error).status == Some(404) {
-        return error.context(
-            "the server has no diagnostics for this client; a server older than the \
-             diagnostics route answers 404 too",
-        );
+fn with_route_hint(error: RemoteError) -> AdminError {
+    if error.status() == Some(404) {
+        return AdminError::NoDiagnostics(error);
     }
-    error
+    error.into()
 }
 
 /// Checks every value of the diagnostics that is not a word of a fixed list:
 /// the client, each time, each version, and each content hash.
-fn check_diagnostics(found: &Diagnostics, client_id: &str) -> Result<()> {
+fn check_diagnostics(found: &Diagnostics, client_id: &str) -> Result<(), AdminError> {
     if found.client_id != client_id {
-        bail!("the server answered with the diagnostics of another client than {client_id}");
+        return Err(AdminError::OtherClient {
+            what: "diagnostics",
+            client_id: client_id.to_string(),
+        });
     }
-    let check_version = |value: &str| -> Result<()> {
+    let check_version = |value: &str| -> Result<(), AdminError> {
         if !version::validate(value) {
-            bail!(
-                "the server sent the version {:?}, which is not a version",
-                remote::printable(value)
-            );
+            return Err(AdminError::Version {
+                value: value.to_string(),
+            });
         }
         Ok(())
     };
@@ -241,10 +241,9 @@ fn check_diagnostics(found: &Diagnostics, client_id: &str) -> Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
         {
-            bail!(
-                "the server sent the platform {:?}, which is not a platform key",
-                remote::printable(platform)
-            );
+            return Err(AdminError::Platform {
+                value: platform.clone(),
+            });
         }
         if let Some(hash) = &report.content.installed_hash {
             validate_hash(hash)?;
@@ -575,15 +574,14 @@ mod tests {
         let error =
             diagnose(&config, &Selector::Client("brainmaker-sync-x".into()), 5).unwrap_err();
         assert!(
-            format!("{error:#}").contains("knows no client with the ID brainmaker-sync-x"),
-            "{error:#}"
+            error
+                .to_string()
+                .contains("knows no client with the ID brainmaker-sync-x"),
+            "{error}"
         );
         assert!(diagnose(&config, &Selector::Client("../admin".into()), 5).is_err());
         let error = diagnose(&config, &Selector::Operator("nobody".into()), 5).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("no client to nobody"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("no client to nobody"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -602,7 +600,7 @@ mod tests {
 
         let error = diagnose(&config, &Selector::Operator("gabriele".into()), 20).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = crate::cause::chain(&error);
         assert!(text.contains("older than the diagnostics route"), "{text}");
         assert!(text.contains("HTTP 404"), "{text}");
         fs::remove_dir_all(&dir).unwrap();

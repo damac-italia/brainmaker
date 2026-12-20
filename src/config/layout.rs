@@ -4,7 +4,19 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use thiserror::Error;
+
+/// A root that cannot be located.
+#[derive(Debug, Error)]
+pub enum LayoutError {
+    #[error("cannot locate the home directory")]
+    NoHome,
+    #[error("cannot make {} an absolute path", path.display())]
+    NotAbsolute {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
 
 /// Where brainmaker keeps its files: the root, and every path under it.
 ///
@@ -19,11 +31,11 @@ pub struct Layout {
 impl Layout {
     /// The layout under `dir`, made absolute, or under `~/.brainmaker` when
     /// `dir` is `None`.
-    pub fn resolve(dir: Option<&Path>) -> Result<Self> {
+    pub fn resolve(dir: Option<&Path>) -> Result<Self, LayoutError> {
         let root = match dir {
             Some(path) => absolute(path)?,
             None => std::env::home_dir()
-                .context("cannot locate the home directory")?
+                .ok_or(LayoutError::NoHome)?
                 .join(".brainmaker"),
         };
         Ok(Self { root })
@@ -148,9 +160,11 @@ impl Layout {
 /// the working directory: the skill links under `~/.claude/skills`, and the
 /// `--dir` in the `SessionStart` hook. A relative root would put a relative
 /// path into both, and both would then break from any other directory.
-fn absolute(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path)
-        .with_context(|| format!("cannot make {} an absolute path", path.display()))
+fn absolute(path: &Path) -> Result<PathBuf, LayoutError> {
+    std::path::absolute(path).map_err(|source| LayoutError::NotAbsolute {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 #[cfg(test)]

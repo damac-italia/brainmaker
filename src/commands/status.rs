@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use crate::cause::chain;
 use crate::config::{self, Config};
 use crate::diagnostics;
 use crate::outbox;
@@ -97,7 +98,7 @@ fn print_latest_content(config: &Config, installed: Option<&state::State>, conte
         }
         Err(error) => {
             println!("latest    <unknown>");
-            println!("state     cannot check: {error:#}");
+            println!("state     cannot check: {}", chain(&error));
         }
     }
 }
@@ -129,7 +130,7 @@ fn print_software_update(config: &Config) {
         }
         Err(error) => {
             println!("published <unknown>");
-            println!("update    cannot check: {error:#}");
+            println!("update    cannot check: {}", chain(&error));
         }
     }
 }

@@ -4,11 +4,40 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use thiserror::Error;
+use zip::result::ZipError;
 
 use crate::config::{MAX_ENTRY_BYTES, MAX_TOTAL_BYTES};
+use crate::files::{FileContext, FileError};
+
+/// An archive that cannot be extracted.
+#[derive(Debug, Error)]
+pub enum ArchiveError {
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("{} is not a valid zip archive", archive.display())]
+    NotAZip { archive: PathBuf, source: ZipError },
+    #[error("cannot read entry {index} of {}", archive.display())]
+    Entry {
+        index: usize,
+        archive: PathBuf,
+        source: ZipError,
+    },
+    #[error("the archive {} expands past the limit of {MAX_TOTAL_BYTES} bytes", archive.display())]
+    TooLarge { archive: PathBuf },
+    #[error(
+        "the entry {} of {} is larger than the remaining limit of {cap} bytes",
+        entry.display(),
+        archive.display()
+    )]
+    EntryTooLarge {
+        entry: PathBuf,
+        archive: PathBuf,
+        cap: u64,
+    },
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
@@ -30,21 +59,24 @@ pub struct Stats {
 ///    extraction.
 /// 3. It stops any single entry at [`MAX_ENTRY_BYTES`].
 /// 4. It stops the whole archive at [`MAX_TOTAL_BYTES`].
-pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
-    let file = File::open(archive)
-        .with_context(|| format!("cannot open the archive {}", archive.display()))?;
-    let mut zip = zip::ZipArchive::new(BufReader::new(file))
-        .with_context(|| format!("{} is not a valid zip archive", archive.display()))?;
+pub fn extract(archive: &Path, dest: &Path) -> Result<Stats, ArchiveError> {
+    let file = File::open(archive).at("open the archive", archive)?;
+    let mut zip =
+        zip::ZipArchive::new(BufReader::new(file)).map_err(|source| ArchiveError::NotAZip {
+            archive: archive.to_path_buf(),
+            source,
+        })?;
 
-    fs::create_dir_all(dest)
-        .with_context(|| format!("cannot create the directory {}", dest.display()))?;
+    fs::create_dir_all(dest).at("create the directory", dest)?;
 
     let mut stats = Stats::default();
 
     for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .with_context(|| format!("cannot read entry {index} of {}", archive.display()))?;
+        let mut entry = zip.by_index(index).map_err(|source| ArchiveError::Entry {
+            index,
+            archive: archive.to_path_buf(),
+            source,
+        })?;
 
         // `enclosed_name` returns None when the path escapes the destination.
         let Some(relative) = entry.enclosed_name() else {
@@ -60,44 +92,40 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
         let target = dest.join(&relative);
 
         if entry.is_dir() {
-            fs::create_dir_all(&target)
-                .with_context(|| format!("cannot create the directory {}", target.display()))?;
+            fs::create_dir_all(&target).at("create the directory", &target)?;
             stats.directories += 1;
             continue;
         }
 
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+            fs::create_dir_all(parent).at("create the directory", parent)?;
         }
 
         let remaining = MAX_TOTAL_BYTES.saturating_sub(stats.bytes);
         if remaining == 0 {
-            bail!(
-                "the archive {} expands past the limit of {MAX_TOTAL_BYTES} bytes",
-                archive.display()
-            );
+            return Err(ArchiveError::TooLarge {
+                archive: archive.to_path_buf(),
+            });
         }
         let cap = MAX_ENTRY_BYTES.min(remaining);
 
-        let out =
-            File::create(&target).with_context(|| format!("cannot create {}", target.display()))?;
+        let out = File::create(&target).at("create", &target)?;
         let mut writer = BufWriter::new(out);
         // Read one byte past the cap so that an oversized entry fails instead
         // of being silently truncated.
         let mut reader = (&mut entry).take(cap + 1);
-        let written = io::copy(&mut reader, &mut writer)
-            .with_context(|| format!("cannot write {}", target.display()))?;
+        let written = io::copy(&mut reader, &mut writer).at("write", &target)?;
         writer
             .into_inner()
-            .with_context(|| format!("cannot flush {}", target.display()))?;
+            .map_err(io::IntoInnerError::into_error)
+            .at("flush", &target)?;
 
         if written > cap {
-            bail!(
-                "the entry {} of {} is larger than the remaining limit of {cap} bytes",
-                relative.display(),
-                archive.display()
-            );
+            return Err(ArchiveError::EntryTooLarge {
+                entry: relative,
+                archive: archive.to_path_buf(),
+                cap,
+            });
         }
 
         stats.bytes += written;
@@ -118,20 +146,20 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<Stats> {
 /// cannot alter the content after the extraction. It always keeps the owner
 /// able to read and write the file.
 #[cfg(unix)]
-fn apply_mode(path: &Path, mode: Option<u32>) -> Result<()> {
+fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
 
     let Some(mode) = mode else {
         return Ok(());
     };
     let mode = (mode & 0o755) | 0o600;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .with_context(|| format!("cannot set the permissions of {}", path.display()))
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).at("set the permissions of", path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -368,7 +396,7 @@ mod tests {
 
         let error = extract(&archive, &dir.join("out")).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("cannot write"), "got {text}");
 
         fs::remove_dir_all(&dir).unwrap();

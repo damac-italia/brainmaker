@@ -6,20 +6,24 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use super::MARKER;
 use super::files::{read_if_present, write_atomic};
+use super::{LinkError, MARKER};
+use crate::files::FileContext;
 
 /// Adds or removes the `SessionStart` hook. Returns true when the file changed.
 ///
-/// `prefix` is the [`command_prefix`] to install, or `None` to remove the hook.
-pub(super) fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool> {
+/// `prefix` is the [`super::command_prefix`] to install, or `None` to remove the hook.
+pub(super) fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool, LinkError> {
     let path = claude.join("settings.json");
     let mut root: Map<String, Value> = match read_if_present(&path)? {
-        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
-            .with_context(|| format!("{} is not a JSON object", path.display()))?,
+        Some(text) if !text.trim().is_empty() => {
+            serde_json::from_str(&text).map_err(|source| LinkError::NotAnObject {
+                path: path.clone(),
+                source,
+            })?
+        }
         _ => Map::new(),
     };
     let before = root.clone();
@@ -31,7 +35,7 @@ pub(super) fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool
     // empty belongs to the user.
     let hooks = root.entry("hooks").or_insert_with(|| json!({}));
     let Some(hooks) = hooks.as_object_mut() else {
-        bail!("the \"hooks\" value in {} is not an object", path.display());
+        return Err(LinkError::HooksNotAnObject { path });
     };
     if let Some(Value::Array(groups)) = hooks.get_mut("SessionStart") {
         groups.retain_mut(|group| {
@@ -68,7 +72,7 @@ pub(super) fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool
                 if let Some(list) = slot.get_mut().as_array_mut() {
                     list.push(group);
                 } else {
-                    bail!("\"hooks.SessionStart\" in {} is not a list", path.display());
+                    return Err(LinkError::NotAList { path });
                 }
             }
             serde_json::map::Entry::Vacant(slot) => {
@@ -88,8 +92,8 @@ pub(super) fn write_settings(claude: &Path, prefix: Option<&str>) -> Result<bool
         return Ok(false);
     }
 
-    fs::create_dir_all(claude).with_context(|| format!("cannot create {}", claude.display()))?;
-    let text = serde_json::to_string_pretty(&Value::Object(root))?;
+    fs::create_dir_all(claude).at("create", claude)?;
+    let text = serde_json::to_string_pretty(&Value::Object(root)).map_err(LinkError::Json)?;
     write_atomic(&path, &format!("{text}\n"))?;
     Ok(true)
 }

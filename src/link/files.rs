@@ -6,21 +6,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use super::{LinkError, MAX_LINKS};
+use crate::files::{FileContext, FileError};
 
 /// Reads the text of `path`, or `None` when no file is there.
 ///
 /// Any other failure is an error. A file that exists but cannot be read must
 /// never count as empty: the caller would then write over text it never saw.
-pub(super) fn read_if_present(path: &Path) -> Result<Option<String>> {
+pub(super) fn read_if_present(path: &Path) -> Result<Option<String>, LinkError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| {
-            format!(
-                "cannot read {} as text, so it stays as it is",
-                path.display()
-            )
+        Err(source) => Err(LinkError::NotText {
+            path: path.to_path_buf(),
+            source,
         }),
     }
 }
@@ -30,21 +29,17 @@ pub(super) fn read_if_present(path: &Path) -> Result<Option<String>> {
 /// The file at the end may be missing. A link to a file that does not exist
 /// yet still names where that file goes, and `fs::canonicalize` fails on it.
 /// A chain that never ends, such as a loop of links, is an error.
-fn link_target(path: &Path) -> Result<PathBuf> {
-    const MAX_LINKS: usize = 40;
-
+fn link_target(path: &Path) -> Result<PathBuf, LinkError> {
     let mut current = path.to_path_buf();
     let mut followed = 0;
     while fs::symlink_metadata(&current).is_ok_and(|meta| meta.file_type().is_symlink()) {
         followed += 1;
         if followed > MAX_LINKS {
-            bail!(
-                "{} passes through more than {MAX_LINKS} symbolic links",
-                path.display()
-            );
+            return Err(LinkError::TooManyLinks {
+                path: path.to_path_buf(),
+            });
         }
-        let link = fs::read_link(&current)
-            .with_context(|| format!("cannot read the link {}", current.display()))?;
+        let link = fs::read_link(&current).at("read the link", &current)?;
         current = match current.parent() {
             Some(parent) => parent.join(link),
             None => link,
@@ -59,31 +54,31 @@ fn link_target(path: &Path) -> Result<PathBuf> {
 /// When `path` is a symbolic link, the file it names is replaced and the link
 /// stays, which is what a plain write did. The mode of an existing file is
 /// kept.
-pub(super) fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), LinkError> {
     // Replace the file a link names, so that the link itself stays.
     let target = link_target(path)?;
-    let parent = target
-        .parent()
-        .with_context(|| format!("{} has no parent directory", target.display()))?;
+    let parent = target.parent().ok_or_else(|| LinkError::NoParent {
+        path: target.clone(),
+    })?;
     let name = target
         .file_name()
-        .with_context(|| format!("{} has no file name", target.display()))?
+        .ok_or_else(|| LinkError::NoFileName {
+            path: target.clone(),
+        })?
         .to_string_lossy();
     let staged = parent.join(format!(".{name}.brainmaker-{}.tmp", std::process::id()));
 
-    let result = (|| -> Result<()> {
-        fs::write(&staged, text).with_context(|| format!("cannot write {}", staged.display()))?;
+    let result = (|| -> Result<(), FileError> {
+        fs::write(&staged, text).at("write", &staged)?;
         if let Ok(meta) = fs::metadata(&target) {
-            fs::set_permissions(&staged, meta.permissions())
-                .with_context(|| format!("cannot set the mode on {}", staged.display()))?;
+            fs::set_permissions(&staged, meta.permissions()).at("set the mode on", &staged)?;
         }
-        fs::rename(&staged, &target)
-            .with_context(|| format!("cannot move {} to {}", staged.display(), target.display()))
+        fs::rename(&staged, &target).between("move", &staged, &target)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    result
+    Ok(result?)
 }
 
 #[cfg(test)]

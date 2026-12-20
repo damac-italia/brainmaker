@@ -3,14 +3,13 @@
 //! Reads the fleet view from the server, and picks the clients that an
 //! operator or a selector names.
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::remote;
 
 use super::rules::{check_client_id, check_operator, check_time};
-use super::{MAX_REPORT_BYTES, with_scope_hint};
+use super::{AdminError, MAX_REPORT_BYTES};
 
 /// Body of `GET {base}/admin/clients`. Any other shape fails the command, so
 /// a change on the server cannot pass unseen.
@@ -62,16 +61,15 @@ pub struct Client {
 
 /// Reads the fleet view, and checks every value that names a client, an
 /// operator, or a time.
-pub fn fleet(config: &Config) -> Result<Fleet> {
+pub fn fleet(config: &Config) -> Result<Fleet, AdminError> {
     let url = config.admin_clients_url();
-    let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES).map_err(with_scope_hint)?;
-    let fleet: Fleet = serde_json::from_str(&body)
-        .with_context(|| format!("{url} did not return the expected fleet view"))?;
+    let body = remote::fetch_admin(config, &url, MAX_REPORT_BYTES)?;
+    let fleet: Fleet = remote::parsed(&body, &url, "the expected fleet view")?;
     check_fleet(&fleet)?;
     Ok(fleet)
 }
 
-fn check_fleet(fleet: &Fleet) -> Result<()> {
+fn check_fleet(fleet: &Fleet) -> Result<(), AdminError> {
     check_time(&fleet.generated_at, "generated_at")?;
     if let Some(time) = &fleet.bundle.published_at {
         check_time(time, "bundle.published_at")?;
@@ -105,7 +103,7 @@ pub enum Selector {
 
 /// The clients that `selector` names, from the fleet view. It fails when the
 /// fleet holds none.
-pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Vec<Client>> {
+pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Vec<Client>, AdminError> {
     match selector {
         Selector::Client(client_id) => check_client_id(client_id)?,
         Selector::Operator(operator) => check_operator(operator)?,
@@ -119,12 +117,14 @@ pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Vec<Clien
         })
         .collect();
     if clients.is_empty() {
-        match selector {
-            Selector::Client(client_id) => {
-                bail!("the server knows no client with the ID {client_id}")
-            }
-            Selector::Operator(operator) => bail!("the server registers no client to {operator}"),
-        }
+        return Err(match selector {
+            Selector::Client(client_id) => AdminError::UnknownClient {
+                client_id: client_id.clone(),
+            },
+            Selector::Operator(operator) => AdminError::NoClientOf {
+                operator: operator.clone(),
+            },
+        });
     }
     Ok(clients)
 }

@@ -37,7 +37,32 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use thiserror::Error;
+
+use crate::cause::chain;
+use crate::files::{FileContext, FileError};
+
+/// An agent that could not be written, loaded or removed.
+#[derive(Debug, Error)]
+pub enum ScheduleError {
+    #[error("cannot find the home directory")]
+    NoHome,
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("cannot run /bin/launchctl")]
+    NoLaunchctl(#[source] std::io::Error),
+    /// `launchctl` refused `verb`. `output` is what it wrote to its standard
+    /// error.
+    #[error("launchctl {verb} exited with {status}: {output}")]
+    Refused {
+        verb: &'static str,
+        status: std::process::ExitStatus,
+        output: String,
+    },
+    #[cfg(not(unix))]
+    #[error("launchctl exists only on macOS")]
+    NotMacOs,
+}
 
 /// The launchd label, and the name of the property list without `.plist`.
 pub const LABEL: &str = "it.damac.brainmaker";
@@ -60,14 +85,14 @@ impl Agents {
     /// only on macOS and only when `custom_claude` is false, which means no
     /// `--claude-dir` was given. Every other case returns `None`, and no agent
     /// is written or removed.
-    pub fn resolve(dir: Option<&Path>, custom_claude: bool) -> Result<Option<Self>> {
+    pub fn resolve(dir: Option<&Path>, custom_claude: bool) -> Result<Option<Self>, ScheduleError> {
         if let Some(dir) = dir {
             return Ok(Some(Self::unloaded(dir)));
         }
         if !cfg!(target_os = "macos") || custom_claude {
             return Ok(None);
         }
-        let home = std::env::home_dir().context("cannot find the home directory")?;
+        let home = std::env::home_dir().ok_or(ScheduleError::NoHome)?;
         Ok(Some(Self {
             dir: home.join("Library").join("LaunchAgents"),
             load: true,
@@ -115,16 +140,15 @@ pub fn install(
     root: &Path,
     runs: Runs,
     log: &dyn Fn(&str),
-) -> Result<bool> {
+) -> Result<bool, FileError> {
     let path = agents.plist();
     let text = render(prefix, &log_path(root), runs);
     if fs::read_to_string(&path).is_ok_and(|existing| existing == text) {
         return Ok(false);
     }
 
-    fs::create_dir_all(&agents.dir)
-        .with_context(|| format!("cannot create {}", agents.dir.display()))?;
-    fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    fs::create_dir_all(&agents.dir).at("create", &agents.dir)?;
+    fs::write(&path, text).at("write", &path)?;
 
     if agents.load {
         // A list that is already loaded must go first, or bootstrap refuses
@@ -132,8 +156,9 @@ pub fn install(
         let _ = launchctl(&path, "bootout");
         if let Err(error) = launchctl(&path, "bootstrap") {
             log(&format!(
-                "notice: cannot load {}: {error:#}. launchd loads it at the next login.",
-                path.display()
+                "notice: cannot load {}: {}. launchd loads it at the next login.",
+                path.display(),
+                chain(&error)
             ));
         }
     }
@@ -142,7 +167,7 @@ pub fn install(
 
 /// Unloads the agent and removes its property list. Returns true when the list
 /// was there.
-pub fn remove(agents: &Agents) -> Result<bool> {
+pub fn remove(agents: &Agents) -> Result<bool, FileError> {
     let path = agents.plist();
     if fs::symlink_metadata(&path).is_err() {
         return Ok(false);
@@ -151,7 +176,7 @@ pub fn remove(agents: &Agents) -> Result<bool> {
         // A list that was never loaded has nothing to unload.
         let _ = launchctl(&path, "bootout");
     }
-    fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+    fs::remove_file(&path).at("remove", &path)?;
     Ok(true)
 }
 
@@ -165,14 +190,14 @@ pub fn remove(agents: &Agents) -> Result<bool> {
 /// later login loads the agent again, and the unload comes last. The caller
 /// does everything else before it calls this, because the unload can end the
 /// run.
-pub fn remove_from_within(agents: &Agents) -> Result<bool> {
+pub fn remove_from_within(agents: &Agents) -> Result<bool, FileError> {
     let path = agents.plist();
     if fs::symlink_metadata(&path).is_err() {
         return Ok(false);
     }
     // Read before the file goes: the unload names the account that owns it.
     let owner = owner_of(&path);
-    fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+    fs::remove_file(&path).at("remove", &path)?;
     if let (true, Some(uid)) = (agents.load, owner) {
         // By label, because the list is gone. A failure changes nothing
         // here: the list is removed, and the loaded copy ends with the login
@@ -431,31 +456,34 @@ fn tail_of(text: &str, keep: usize) -> &str {
 /// property list, which is the account this program runs as, since it just
 /// wrote the file or found it in its own home directory.
 #[cfg(unix)]
-fn launchctl(plist: &Path, verb: &str) -> Result<()> {
+fn launchctl(plist: &Path, verb: &'static str) -> Result<(), ScheduleError> {
     use std::os::unix::fs::MetadataExt;
 
-    let uid = fs::metadata(plist)
-        .with_context(|| format!("cannot read {}", plist.display()))?
-        .uid();
+    let uid = fs::metadata(plist).at("read", plist)?.uid();
     let output = std::process::Command::new("/bin/launchctl")
         .arg(verb)
         .arg(format!("gui/{uid}"))
         .arg(plist)
         .output()
-        .context("cannot run /bin/launchctl")?;
+        .map_err(ScheduleError::NoLaunchctl)?;
     if !output.status.success() {
-        anyhow::bail!(
-            "launchctl {verb} exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(refused(verb, &output));
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn launchctl(_plist: &Path, _verb: &str) -> Result<()> {
-    anyhow::bail!("launchctl exists only on macOS")
+fn launchctl(_plist: &Path, _verb: &'static str) -> Result<(), ScheduleError> {
+    Err(ScheduleError::NotMacOs)
+}
+
+/// The error for a `launchctl` that ended with a failure.
+fn refused(verb: &'static str, output: &std::process::Output) -> ScheduleError {
+    ScheduleError::Refused {
+        verb,
+        status: output.status,
+        output: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    }
 }
 
 /// The account that owns `path`, on a system that has such accounts.
@@ -474,18 +502,14 @@ fn owner_of(_path: &Path) -> Option<u32> {
 /// Runs `launchctl bootout gui/<uid>/<LABEL>`, which unloads the agent by its
 /// label, with no property list to read. Only a location that loads its agent
 /// reaches this, and only macOS has one.
-fn bootout_by_label(uid: u32) -> Result<()> {
+fn bootout_by_label(uid: u32) -> Result<(), ScheduleError> {
     let output = std::process::Command::new("/bin/launchctl")
         .arg("bootout")
         .arg(format!("gui/{uid}/{LABEL}"))
         .output()
-        .context("cannot run /bin/launchctl")?;
+        .map_err(ScheduleError::NoLaunchctl)?;
     if !output.status.success() {
-        anyhow::bail!(
-            "launchctl bootout exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        return Err(refused("bootout", &output));
     }
     Ok(())
 }

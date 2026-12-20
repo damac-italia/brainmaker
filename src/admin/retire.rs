@@ -3,18 +3,15 @@
 //! Plans the retirement of clients, asks for confirmation, and signs and
 //! stores one removal order for each client that gets one.
 
-use anyhow::{Context, Result};
-
-use crate::cause;
 use crate::config::Config;
-use crate::remote;
+use crate::remote::{self, RemoteError};
 use crate::removal;
 use crate::version;
 
 use super::fleet::{Selector, selected};
 use super::removal_view::{Removal, checked_removal, removal_of};
 use super::rules::check_client_id;
-use super::{MAX_REPORT_BYTES, with_scope_hint};
+use super::{AdminError, MAX_REPORT_BYTES};
 
 /// The first version of this program that obeys a removal order. An older
 /// client reads the answer that carries the order as a failed content check,
@@ -49,7 +46,7 @@ pub struct RetirePlan {
 ///
 /// An operator names every client of that person: one order names one client,
 /// and a person who left must keep none.
-pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan> {
+pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan, AdminError> {
     let mut plan = RetirePlan::default();
     for client in selected(config, selector)? {
         // Only a retired client can hold an order, so the others cost no
@@ -137,18 +134,17 @@ pub fn retire(
     targets: &[Retiring],
     outbox: removal::Outbox,
     log: &dyn Fn(&str),
-) -> Result<Vec<Removal>> {
+) -> Result<Vec<Removal>, AdminError> {
     let mut stored = Vec::new();
     for target in targets {
         check_client_id(&target.client_id)?;
         let envelope = signer.order(&target.client_id, outbox)?;
-        let body = serde_json::to_string(&envelope).context("cannot write the removal order")?;
+        let body = serde_json::to_string(&envelope).map_err(AdminError::Order)?;
         let url = config.admin_removal_url(&target.client_id);
-        let answer = remote::put_admin(config, &url, &body, MAX_REPORT_BYTES)
-            .map_err(with_scope_hint)
-            .map_err(with_removal_hint)?;
+        let answer =
+            remote::put_admin(config, &url, &body, MAX_REPORT_BYTES).map_err(with_removal_hint)?;
         let removal = checked_removal(&answer, &url, &target.client_id)?
-            .with_context(|| format!("{url} stored no removal order"))?;
+            .ok_or(AdminError::OrderNotStored { url })?;
         log(&format!(
             "Stored the removal order for {}. The server retired the client, and gives it no \
              content.",
@@ -160,14 +156,11 @@ pub fn retire(
 }
 
 /// Says that a server older than the removal order answers 404 too.
-fn with_removal_hint(error: anyhow::Error) -> anyhow::Error {
-    if cause::of(&error).status == Some(404) {
-        return error.context(
-            "the server did not take the removal order; a server older than the removal order \
-             answers 404 too",
-        );
+fn with_removal_hint(error: RemoteError) -> AdminError {
+    if error.status() == Some(404) {
+        return AdminError::OrderNotTaken(error);
     }
-    error
+    error.into()
 }
 
 #[cfg(test)]
@@ -291,10 +284,7 @@ mod tests {
         assert_eq!(plan.targets.len(), 1);
         assert_eq!(plan.targets[0].operator.as_deref(), Some("anna"));
         let error = retire_plan(&config, &Selector::Operator("nobody".into())).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("no client to nobody"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("no client to nobody"), "{error}");
         assert!(retire_plan(&config, &Selector::Client("../admin".into())).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -380,7 +370,7 @@ mod tests {
             &|_| {},
         )
         .unwrap_err();
-        let text = format!("{error:#}");
+        let text = crate::cause::chain(&error);
         assert!(
             text.contains("did not take the removal order"),
             "got {text}"

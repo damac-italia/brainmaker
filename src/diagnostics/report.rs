@@ -13,7 +13,7 @@ use crate::auth;
 use crate::config::{Config, MAX_REPORT_BYTES};
 use crate::lock;
 use crate::outbox;
-use crate::remote;
+use crate::remote::{self, RemoteError};
 
 use super::event::Event;
 use super::now_unix;
@@ -166,6 +166,7 @@ pub fn send(config: &Config) -> Sent {
     };
     record.last_attempt_at_unix = now;
     let stored = auth::bearer(config, auth::SCOPE_SYNC)
+        .map_err(RemoteError::from)
         .and_then(|token| remote::post_diagnostics(config, &body, token.as_deref()))
         .is_ok_and(|answer| (200..300).contains(&answer.status));
     if stored {
@@ -194,7 +195,9 @@ mod tests {
     use crate::diagnostics::fixtures::{save_a_sync, settled_note, up_to_date};
     use crate::diagnostics::run_log::{MAX_LINE_BYTES, Run};
     use crate::outbox::Rule;
+    use crate::remote::RequestError;
     use crate::selfupdate;
+    use crate::sync::SyncError;
     use crate::testutil::{Route, Server, temp_dir};
 
     fn quiet(_: &str) {}
@@ -494,10 +497,11 @@ mod tests {
         )
         .unwrap();
         let mut run = Run::new(Command::Sync);
-        run.content(&Err(anyhow::anyhow!(
-            "cannot read {}/content/latest with the-client-secret",
-            server.base()
-        )));
+        run.content(&Err(SyncError::Remote(RemoteError::Request {
+            action: "read",
+            url: format!("{}/content/latest with the-client-secret", server.base()),
+            reason: RequestError::TimedOut,
+        })));
         run.pushed(&outbox::push(&config, &quiet));
         run.save(&config);
 

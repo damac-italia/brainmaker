@@ -2,17 +2,17 @@
 
 //! The `push` command: sends the notes in the outbox to the server now.
 
-use anyhow::{Result, bail};
-
 use crate::config::Config;
 use crate::diagnostics;
 use crate::outbox;
+
+use super::CommandError;
 
 /// Sends the notes in the outbox now.
 ///
 /// It fails when a note had to stay, so a person who runs it sees the
 /// reason in the exit code as well as in the text.
-pub(crate) fn push(config: &Config, log: &dyn Fn(&str)) -> Result<()> {
+pub(crate) fn push(config: &Config, log: &dyn Fn(&str)) -> Result<(), CommandError> {
     let pushed = outbox::push(config, log);
     let mut run = diagnostics::Run::new(diagnostics::Command::Push);
     run.pushed(&pushed);
@@ -29,7 +29,7 @@ pub(crate) fn push(config: &Config, log: &dyn Fn(&str)) -> Result<()> {
         ));
     }
     if let Some(reason) = pushed.stopped {
-        bail!("{reason}");
+        return Err(CommandError::PushStopped { reason });
     }
     if pushed.sent.is_empty() && pushed.rejected.is_empty() && pushed.settling == 0 {
         log(&format!(
@@ -47,6 +47,7 @@ mod tests {
     use super::*;
     use crate::commands::fixtures::{logged, outbox_routes, paths, quiet, settled_note};
     use crate::commands::{Recorded, record};
+    use crate::link::LinkError;
     use crate::testutil::{Route, Server, temp_dir};
 
     #[test]
@@ -60,11 +61,7 @@ mod tests {
 
         push(&config, &quiet).unwrap();
         record(&config, &Recorded::LINK, &Ok(()));
-        record::<()>(
-            &config,
-            &Recorded::UNLINK,
-            &Err(anyhow::anyhow!("cannot read the settings")),
-        );
+        record::<()>(&config, &Recorded::UNLINK, &Err(LinkError::NoHome));
 
         assert_eq!(logged(&config), ["push.sent", "link.done", "unlink.failed"]);
         assert!(!paths(&server).iter().any(|p| p == "/diagnostics"));

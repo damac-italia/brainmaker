@@ -2,12 +2,30 @@
 
 //! What the client-credentials grant needs, and the checks on each value.
 
-use anyhow::{Result, bail};
+use thiserror::Error;
 
-use crate::{auth, url};
+use crate::auth;
+use crate::url::{self, BaseUrlError};
 
 use super::routes::join;
 use super::{CLIENT_ID_ENV, CLIENT_SECRET_ENV, JWT_ENDPOINT_ENV};
+
+/// A credential that cannot be sent. No variant holds the value.
+#[derive(Debug, Error)]
+pub enum CredentialError {
+    #[error(transparent)]
+    Endpoint(#[from] BaseUrlError),
+    #[error("{key} is empty")]
+    Empty { key: &'static str },
+    #[error("{key} holds a character that brainmaker cannot send in a header")]
+    Unsendable { key: &'static str },
+    #[error(
+        "{CLIENT_ID_ENV} holds a colon. HTTP Basic separates the client identifier \
+         from the client secret with a colon, so an identifier that holds one cannot \
+         be sent."
+    )]
+    Colon,
+}
 
 /// What the client-credentials grant needs.
 ///
@@ -36,18 +54,18 @@ impl Credentials {
     /// The client identifier and the client secret go into an `Authorization`
     /// header, so both must hold printable ASCII only. HTTP Basic separates the
     /// two with a colon, so the identifier must hold no colon.
-    pub fn new(jwt_endpoint: &str, client_id: String, client_secret: String) -> Result<Self> {
+    pub fn new(
+        jwt_endpoint: &str,
+        client_id: String,
+        client_secret: String,
+    ) -> Result<Self, CredentialError> {
         let jwt_endpoint = jwt_endpoint.trim().to_string();
         url::check_base_url(JWT_ENDPOINT_ENV, &jwt_endpoint)?;
 
         check_credential_value(CLIENT_ID_ENV, &client_id)?;
         check_credential_value(CLIENT_SECRET_ENV, &client_secret)?;
         if client_id.contains(':') {
-            bail!(
-                "{CLIENT_ID_ENV} holds a colon. HTTP Basic separates the client identifier \
-                 from the client secret with a colon, so an identifier that holds one cannot \
-                 be sent."
-            );
+            return Err(CredentialError::Colon);
         }
 
         Ok(Self {
@@ -78,12 +96,12 @@ impl Credentials {
 }
 
 /// Fails for a credential value that we must not put in a header.
-fn check_credential_value(key: &str, value: &str) -> Result<()> {
+fn check_credential_value(key: &'static str, value: &str) -> Result<(), CredentialError> {
     if value.is_empty() {
-        bail!("{key} is empty");
+        return Err(CredentialError::Empty { key });
     }
     if !value.chars().all(|c| matches!(c, ' '..='~')) {
-        bail!("{key} holds a character that brainmaker cannot send in a header");
+        return Err(CredentialError::Unsendable { key });
     }
     Ok(())
 }

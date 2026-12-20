@@ -6,17 +6,20 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-
 use super::files::{read_if_present, write_atomic};
-use super::{BLOCK_END, BLOCK_START, MARKER};
+use super::{BLOCK_END, BLOCK_START, LinkError};
+use crate::files::FileContext;
 
 /// Adds or removes the marked block in `CLAUDE.md`. Returns true on a change.
 ///
-/// `prefix` is the [`command_prefix`] the block tells the reader to run, or
+/// `prefix` is the [`super::command_prefix`] the block tells the reader to run, or
 /// `None` to remove the block. The block names the full command, because a
 /// bare `brainmaker unlink` fails: nothing puts the binary on `PATH`.
-pub(super) fn write_briefing(content: &Path, claude: &Path, prefix: Option<&str>) -> Result<bool> {
+pub(super) fn write_briefing(
+    content: &Path,
+    claude: &Path,
+    prefix: Option<&str>,
+) -> Result<bool, LinkError> {
     let path = claude.join("CLAUDE.md");
     let existing = read_if_present(&path)?.unwrap_or_default();
     let stripped = strip_block(&existing, &path)?;
@@ -48,10 +51,10 @@ pub(super) fn write_briefing(content: &Path, claude: &Path, prefix: Option<&str>
         return Ok(false);
     }
 
-    fs::create_dir_all(claude).with_context(|| format!("cannot create {}", claude.display()))?;
+    fs::create_dir_all(claude).at("create", claude)?;
     if updated.is_empty() && path.is_file() {
         // The file held nothing but our block, so leave no empty file behind.
-        fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+        fs::remove_file(&path).at("remove", &path)?;
         return Ok(true);
     }
     write_atomic(&path, &updated)?;
@@ -63,7 +66,7 @@ pub(super) fn write_briefing(content: &Path, claude: &Path, prefix: Option<&str>
 /// The text must hold no marker, or one start marker followed by one end
 /// marker. Any other shape is an error and removes nothing: a guess at which
 /// markers belong together would delete text that the user wrote.
-fn strip_block(text: &str, path: &Path) -> Result<String> {
+fn strip_block(text: &str, path: &Path) -> Result<String, LinkError> {
     let starts = text.matches(BLOCK_START).count();
     let ends = text.matches(BLOCK_END).count();
     match (starts, ends, text.find(BLOCK_START), text.find(BLOCK_END)) {
@@ -72,12 +75,11 @@ fn strip_block(text: &str, path: &Path) -> Result<String> {
             let after = end + BLOCK_END.len();
             Ok(format!("{}{}", &text[..start], &text[after..]))
         }
-        _ => bail!(
-            "{} holds a damaged brainmaker block: {starts} start marker(s) and {ends} end \
-             marker(s). Remove the lines that hold \"{MARKER}\" from the file by hand, then \
-             run the command again",
-            path.display()
-        ),
+        _ => Err(LinkError::DamagedBlock {
+            path: path.to_path_buf(),
+            starts,
+            ends,
+        }),
     }
 }
 

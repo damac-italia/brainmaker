@@ -5,10 +5,9 @@
 
 use std::fs;
 
-use anyhow::{Context, Result};
-
-use super::{is_slug, write_atomic};
+use super::{OutboxError, is_slug, write_atomic};
 use crate::config::Config;
+use crate::files::FileContext;
 use crate::remote;
 
 /// Longest `domain`, and longest operator name.
@@ -28,15 +27,11 @@ pub enum Operator {
 ///
 /// An answer of `null` deletes the file. Any failure leaves the file as it is,
 /// so a server older than `whoami` changes nothing.
-pub fn update_operator(config: &Config) -> Result<Operator> {
+pub fn update_operator(config: &Config) -> Result<Operator, OutboxError> {
     let path = config.operator_file();
     if let Some(name) = remote::whoami(config)? {
         if !is_slug(&name, MAX_NAME_LEN) {
-            anyhow::bail!(
-                "the server names the operator {:?}, which is not 1 to {MAX_NAME_LEN} \
-                 lowercase letters, digits, and '-'",
-                remote::printable(&name)
-            );
+            return Err(OutboxError::OperatorName { name });
         }
         let text = format!("{name}\n");
         if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
@@ -47,9 +42,7 @@ pub fn update_operator(config: &Config) -> Result<Operator> {
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot remove {}", path.display()));
-            }
+            Err(error) => Err(error).at("remove", &path)?,
         }
         Ok(Operator::Unnamed)
     }

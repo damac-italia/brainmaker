@@ -9,12 +9,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use anyhow::Result;
-
-use crate::cause;
+use crate::cause::{self, Fault};
 use crate::config::Config;
-use crate::outbox::{self, Rule};
-use crate::sync;
+use crate::outbox::{self, OutboxError, Rule};
+use crate::sync::{self, SyncError};
 
 use super::event::{Code, Command, Event};
 use super::report::MAX_EVENTS_PER_REPORT;
@@ -59,7 +57,7 @@ impl Run {
     }
 
     /// The content step of `sync`.
-    pub fn content(&mut self, result: &Result<sync::Outcome>) {
+    pub fn content(&mut self, result: &Result<sync::Outcome, SyncError>) {
         match result {
             Ok(sync::Outcome::UpToDate { hash }) => self.add(Code::ContentUpToDate).hash(hash),
             Ok(sync::Outcome::Updated { hash, .. }) => self.add(Code::ContentUpdated).hash(hash),
@@ -76,7 +74,7 @@ impl Run {
     }
 
     /// The `whoami` step. Only a failure leaves a line.
-    pub fn operator<T>(&mut self, result: &Result<T>) {
+    pub fn operator<T>(&mut self, result: &Result<T, OutboxError>) {
         if let Err(error) = result {
             self.add(Code::OperatorFailed).failure(cause::of(error));
         }
@@ -87,7 +85,7 @@ impl Run {
     ///
     /// The reason text of a rejected note can quote the note, so the line
     /// holds the rule as a word and the count, and nothing else.
-    pub fn pushed(&mut self, result: &Result<outbox::Pushed>) {
+    pub fn pushed(&mut self, result: &Result<outbox::Pushed, OutboxError>) {
         let pushed = match result {
             Ok(pushed) => pushed,
             Err(error) => {
@@ -128,7 +126,7 @@ impl Run {
     }
 
     /// A step that failed, with the cause of `error` as a word.
-    pub fn failed(&mut self, code: Code, error: &anyhow::Error) {
+    pub fn failed<'a>(&mut self, code: Code, error: impl Into<Fault<'a>>) {
         self.add(code).failure(cause::of(error));
     }
 
@@ -256,7 +254,8 @@ mod tests {
     use crate::diagnostics::fixtures::{save_a_sync, up_to_date};
     use crate::diagnostics::report::MAX_EVENTS_PER_REPORT;
     use crate::outbox::Rule;
-    use crate::remote;
+    use crate::remote::{RemoteError, RequestError};
+    use crate::signature;
     use crate::testutil::temp_dir;
 
     // ---------------------------------------------------------- events ---
@@ -296,14 +295,19 @@ mod tests {
                 None,
             ),
             (
-                Err(cause::failed(Cause::Signature, None, "no key".into())),
+                Err(SyncError::Remote(RemoteError::Untrusted {
+                    url: "the route".into(),
+                    source: signature::verify_content(b"payload", &"0".repeat(128)).unwrap_err(),
+                })),
                 "content.failed",
                 None,
                 Some("signature"),
                 None,
             ),
             (
-                Err(anyhow::anyhow!("cannot write /Users/gabriele/.brainmaker")),
+                Err(SyncError::Busy {
+                    root: "/Users/gabriele/.brainmaker".into(),
+                }),
                 "content.failed",
                 None,
                 Some("other"),
@@ -417,9 +421,13 @@ mod tests {
             busy: true,
             ..outbox::Pushed::default()
         }));
-        run.pushed(&Err(anyhow::anyhow!("cannot move the note")));
+        run.pushed(&Err(OutboxError::NoFileName));
         run.operator(&Ok(()));
-        run.operator::<()>(&Err(remote::unanswered("the request timed out")));
+        run.operator::<()>(&Err(OutboxError::Remote(RemoteError::Request {
+            action: "read",
+            url: "the route".into(),
+            reason: RequestError::TimedOut,
+        })));
         let codes: Vec<String> = run.events.iter().map(|event| word(&event.code)).collect();
         assert_eq!(codes, ["push.busy", "push.failed", "operator.failed"]);
         assert_eq!(run.events[2].cause, Some(Cause::Unreachable));

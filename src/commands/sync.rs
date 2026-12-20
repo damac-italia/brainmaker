@@ -3,9 +3,8 @@
 //! The `sync` command: the content step, the outbox steps, the diagnostic
 //! report, the software check, and removal orders.
 
-use anyhow::Result;
-
 use crate::auth;
+use crate::cause::chain;
 use crate::cli::{Args, Flag};
 use crate::config::Config;
 use crate::diagnostics;
@@ -13,6 +12,8 @@ use crate::outbox;
 use crate::removal;
 use crate::selfupdate;
 use crate::sync;
+
+use super::CommandError;
 
 /// `sync`: the content step, then the outbox steps, then the diagnostic
 /// report, then the software check.
@@ -23,7 +24,11 @@ use crate::sync;
 ///
 /// A removal order in place of a release ends the run there: brainmaker
 /// removes itself, and no later step has anything left to work on.
-pub(crate) fn sync_command(config: &Config, args: &Args, log: &dyn Fn(&str)) -> Result<()> {
+pub(crate) fn sync_command(
+    config: &Config,
+    args: &Args,
+    log: &dyn Fn(&str),
+) -> Result<(), CommandError> {
     let mut run = diagnostics::Run::new(diagnostics::Command::Sync);
     let result = sync::sync(config, args.has(Flag::Force), log);
     if let Ok(sync::Outcome::Removal(order)) = &result {
@@ -49,7 +54,11 @@ pub(crate) fn sync_command(config: &Config, args: &Args, log: &dyn Fn(&str)) -> 
 /// `sync --quiet`, and the person at the machine must be able to learn why the
 /// program is gone. `log` takes the line for each path, as `uninstall` prints
 /// it.
-fn remove_on_order(config: &Config, order: &removal::Order, log: &dyn Fn(&str)) -> Result<()> {
+fn remove_on_order(
+    config: &Config,
+    order: &removal::Order,
+    log: &dyn Fn(&str),
+) -> Result<(), CommandError> {
     println!("The administrator of this brainmaker ordered its removal from this machine.");
     match removal::obey(config, order, log)? {
         removal::Done::Waiting => println!(
@@ -98,7 +107,7 @@ fn outbox_steps(config: &Config, quiet: bool, log: &dyn Fn(&str), run: &mut diag
     };
     // A Mac that linked before the outbox existed never runs link again.
     if let Err(error) = outbox::ensure_dir(config) {
-        notice(format!("{error:#}"));
+        notice(chain(&error));
     }
     if !auth::received(config, auth::SCOPE_SYNC) {
         return;
@@ -107,7 +116,8 @@ fn outbox_steps(config: &Config, quiet: bool, log: &dyn Fn(&str), run: &mut diag
     run.operator(&operator);
     if let Err(error) = operator {
         notice(format!(
-            "cannot ask the server for the operator name: {error:#}"
+            "cannot ask the server for the operator name: {}",
+            chain(&error)
         ));
     }
     let pushed = outbox::push(config, log);
@@ -121,7 +131,7 @@ fn outbox_steps(config: &Config, quiet: bool, log: &dyn Fn(&str), run: &mut diag
                 notice(reason);
             }
         }
-        Err(error) => notice(format!("cannot send the notes: {error:#}")),
+        Err(error) => notice(format!("cannot send the notes: {}", chain(&error))),
     }
 }
 
@@ -158,7 +168,10 @@ fn report_software_check(config: &Config, quiet: bool) {
             // A notice, not an error. Quiet suppresses it, and the exit code
             // stays 0.
             if !quiet {
-                eprintln!("notice: cannot check for a software update: {error:#}");
+                eprintln!(
+                    "notice: cannot check for a software update: {}",
+                    chain(&error)
+                );
             }
         }
     }
@@ -436,7 +449,8 @@ mod tests {
 
         let error = sync_command(&config, &args(), &quiet).unwrap_err();
 
-        assert!(format!("{error:#}").contains("404"), "got {error:#}");
+        let text = chain(&error);
+        assert!(text.contains("404"), "got {text}");
         let request = server
             .received()
             .into_iter()
@@ -481,7 +495,8 @@ mod tests {
 
         let error = sync_command(&config, &args(), &quiet).unwrap_err();
 
-        assert!(format!("{error:#}").contains("404"), "got {error:#}");
+        let text = chain(&error);
+        assert!(text.contains("404"), "got {text}");
         assert!(!config.operator_file().exists(), "null deletes the file");
         assert_eq!(outbox::counts(&config).waiting, 0, "the note was sent");
         fs::remove_dir_all(&dir).unwrap();

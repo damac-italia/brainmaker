@@ -36,9 +36,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use thiserror::Error;
 
 use crate::config::Config;
+use crate::files::{FileContext, FileError};
+use crate::remote::{self, RemoteError};
 
 mod counts;
 mod note;
@@ -54,6 +56,26 @@ pub use operator::{read_operator, update_operator};
 #[cfg(test)]
 pub use push::Rejected;
 pub use push::{Pushed, push, read_push_state};
+
+/// Why the outbox could not do its work.
+#[derive(Debug, Error)]
+pub enum OutboxError {
+    #[error(transparent)]
+    Remote(#[from] RemoteError),
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error(
+        "the server names the operator {:?}, which is not 1 to {} \
+         lowercase letters, digits, and '-'",
+        remote::printable(name),
+        operator::MAX_NAME_LEN
+    )]
+    OperatorName { name: String },
+    #[error("cannot serialize the push state")]
+    PushState(#[source] serde_json::Error),
+    #[error("a rejected note has no file name")]
+    NoFileName,
+}
 
 /// The values `kind` may take.
 pub const KINDS: [&str; 4] = ["fact", "decision", "anomaly", "question"];
@@ -73,7 +95,7 @@ fn is_slug(value: &str, max: usize) -> bool {
 ///
 /// `sync` calls this too, because a Mac that linked before the outbox existed
 /// never runs `link` again.
-pub fn ensure_dir(config: &Config) -> Result<()> {
+pub fn ensure_dir(config: &Config) -> Result<(), FileError> {
     let dir = config.outbox_dir();
     if dir.is_dir() {
         return Ok(());
@@ -85,9 +107,7 @@ pub fn ensure_dir(config: &Config) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder
-        .create(&dir)
-        .with_context(|| format!("cannot create the directory {}", dir.display()))
+    builder.create(&dir).at("create the directory", &dir)
 }
 
 /// The temporary file that [`write_atomic`] renames over `path`.
@@ -99,11 +119,10 @@ pub fn temporary_path(path: &Path) -> PathBuf {
 
 /// Writes a file through a temporary file and a rename, so that a crash never
 /// leaves half a file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     let temp = temporary_path(path);
-    fs::write(&temp, bytes).with_context(|| format!("cannot write {}", temp.display()))?;
-    fs::rename(&temp, path)
-        .with_context(|| format!("cannot rename {} to {}", temp.display(), path.display()))
+    fs::write(&temp, bytes).at("write", &temp)?;
+    fs::rename(&temp, path).between("rename", &temp, path)
 }
 
 #[cfg(test)]

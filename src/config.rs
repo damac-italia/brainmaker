@@ -8,21 +8,22 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
-
 use crate::auth::{self, TokenCache};
+use crate::files::FileContext;
 use crate::provision::{self, Settings};
 use crate::secretstore;
 use crate::url;
 
 mod credentials;
+mod error;
 mod layout;
 mod routes;
 mod urls;
 
-pub use credentials::Credentials;
-pub use layout::Layout;
-pub use routes::Routes;
+pub use credentials::{CredentialError, Credentials};
+pub use error::{ConfigError, InvalidHash, ValueError};
+pub use layout::{Layout, LayoutError};
+pub use routes::{RouteError, Routes};
 
 /// Environment variable that overrides the provisioned base URL.
 pub const API_BASE_ENV: &str = provision::KEY_API_BASE;
@@ -80,7 +81,7 @@ pub enum Source {
 /// the credentials, and the rules on the ten routes. It runs before the
 /// store is written, so a file that fails leaves the previous store, and the
 /// file itself, in place.
-fn check_importable(settings: &Settings) -> Result<()> {
+fn check_importable(settings: &Settings) -> Result<(), ValueError> {
     if let (Some(endpoint), Some(id), Some(secret)) = (
         settings.jwt_endpoint(),
         settings.client_id(),
@@ -117,6 +118,19 @@ pub struct Options {
     pub keep_config: bool,
 }
 
+/// Opens the sealed store and reads the settings in it.
+fn stored_settings(store: &Path) -> Result<Settings, ConfigError> {
+    let sealed = std::fs::read(store).at("read", store)?;
+    let plaintext = secretstore::open(&sealed).map_err(|source| ConfigError::Open {
+        path: store.to_path_buf(),
+        source,
+    })?;
+    // The error of `String::from_utf8` holds every byte that it read, and
+    // these bytes hold the client secret.
+    let text = std::str::from_utf8(&plaintext).map_err(ConfigError::StoreNotText)?;
+    provision::parse(text).map_err(ConfigError::StoreDamaged)
+}
+
 /// Reads the settings from a provisioning file or the sealed store.
 ///
 /// An import writes the sealed store first, and then removes the provisioning
@@ -125,14 +139,15 @@ fn read_settings(
     options: &Options,
     store: &Path,
     log: &dyn Fn(&str),
-) -> Result<(Settings, Source)> {
+) -> Result<(Settings, Source), ConfigError> {
     let mut source = Source::Stored;
     let mut settings = Settings::default();
 
     if let Some(path) = provision::find(options.config.as_deref(), store.is_file())? {
         settings = provision::read(&path)?;
-        check_importable(&settings)
-            .with_context(|| format!("{} is not a usable provisioning file", path.display()))?;
+        if let Err(source) = check_importable(&settings) {
+            return Err(ConfigError::Unusable { path, source });
+        }
         let sealed = secretstore::seal(settings.to_text().as_bytes())?;
         secretstore::write_owner_only(store, &sealed)?;
         log(&format!(
@@ -179,13 +194,7 @@ fn read_settings(
             removed,
         };
     } else if store.is_file() {
-        let sealed =
-            std::fs::read(store).with_context(|| format!("cannot read {}", store.display()))?;
-        let plaintext = secretstore::open(&sealed)
-            .with_context(|| format!("cannot open {}", store.display()))?;
-        let text =
-            String::from_utf8(plaintext).context("the stored configuration is not valid UTF-8")?;
-        settings = provision::parse(&text).context("the stored configuration is damaged")?;
+        settings = stored_settings(store)?;
     }
 
     Ok((settings, source))
@@ -202,7 +211,7 @@ impl Config {
     ///
     /// The function fails when no source supplies a base URL, because this
     /// binary carries no default endpoint.
-    pub fn load(options: &Options, log: &dyn Fn(&str)) -> Result<Self> {
+    pub fn load(options: &Options, log: &dyn Fn(&str)) -> Result<Self, ConfigError> {
         let layout = Layout::resolve(options.root.as_deref())?;
 
         let store = layout.store_path();
@@ -234,19 +243,12 @@ impl Config {
             if base_url.is_some() {
                 source = Source::Environment;
             } else {
-                bail!(
-                    "brainmaker is not provisioned. Put the brainmaker.env file that your \
-                     administrator sent you next to the binary and run it again, or name it \
-                     with --config <PATH>."
-                );
+                return Err(ConfigError::NotProvisioned);
             }
         }
 
         let Some(base_url) = base_url else {
-            bail!(
-                "the configuration has no {API_BASE_ENV}. Ask your administrator for a new \
-                 brainmaker.env file."
-            );
+            return Err(ConfigError::NoBaseUrl);
         };
 
         let base_url = base_url.trim().trim_end_matches('/').to_string();
@@ -266,7 +268,7 @@ impl Config {
 
         let credentials = match (jwt_endpoint, client_id, client_secret) {
             (Some(endpoint), Some(id), Some(secret)) => {
-                Some(Credentials::new(&endpoint, id, secret)?)
+                Some(Credentials::new(&endpoint, id, secret).map_err(ValueError::from)?)
             }
             _ => None,
         };
@@ -274,7 +276,8 @@ impl Config {
         // The environment overrides one route at a time, as it does for the
         // other keys.
         let routes =
-            Routes::load(|key| env_value(key).or_else(|| settings.get(key).map(str::to_string)))?;
+            Routes::load(|key| env_value(key).or_else(|| settings.get(key).map(str::to_string)))
+                .map_err(ValueError::from)?;
 
         Ok(Self {
             layout,
@@ -449,12 +452,11 @@ fn env_value(key: &str) -> Option<String> {
 /// The hash reaches us from the network, and we interpolate it into both a URL
 /// and a file name. We therefore accept 8 ASCII alphanumeric characters and
 /// nothing else. That excludes `/`, `.`, `..`, `%`, and `?`.
-pub fn validate_hash(hash: &str) -> Result<()> {
+pub fn validate_hash(hash: &str) -> Result<(), InvalidHash> {
     if hash.chars().count() != HASH_LEN || !hash.chars().all(|c| c.is_ascii_alphanumeric()) {
-        bail!(
-            "the server returned the invalid content hash {hash:?}; \
-             expected {HASH_LEN} ASCII alphanumeric characters"
-        );
+        return Err(InvalidHash {
+            hash: hash.to_string(),
+        });
     }
     Ok(())
 }
@@ -501,6 +503,7 @@ mod fixtures;
 mod tests {
     use super::fixtures::{config_for, credentials_for};
     use super::*;
+    use crate::cause::chain;
 
     #[test]
     fn accepts_an_eight_character_alphanumeric_hash() {
@@ -591,7 +594,7 @@ mod tests {
     fn refuses_a_file_whose_client_id_holds_a_colon() {
         let settings = file_settings("a:b", "state/current");
         let error = check_importable(&settings).unwrap_err();
-        let shown = format!("{error:#}");
+        let shown = chain(&error);
         // The error must name the identifier key and must not show the secret.
         // The failure messages leave out the error text, so that a failing run
         // does not print the secret either.
@@ -629,6 +632,29 @@ mod tests {
         assert!(
             !dir.join("root/confidential/config.enc").exists(),
             "the failed import wrote the store"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_store_that_is_not_text_reaches_no_error() {
+        let dir = temp_dir("store-not-text");
+        let layout = Layout::resolve(Some(&dir.join("root"))).unwrap();
+        let sealed = secretstore::seal(b"SWETSI_CLIENT_SECRET=the-secret\xff\n").unwrap();
+        secretstore::write_owner_only(&layout.store_path(), &sealed).unwrap();
+
+        let error = stored_settings(&layout.store_path()).unwrap_err();
+
+        assert!(
+            chain(&error).starts_with("the stored configuration is not valid UTF-8: "),
+            "got {}",
+            chain(&error)
+        );
+        // Debug prints bytes as numbers: 116, 104, 101 is "the".
+        assert!(
+            !format!("{error:?}").contains("116, 104, 101"),
+            "the error holds the store"
         );
 
         std::fs::remove_dir_all(&dir).ok();
@@ -682,6 +708,11 @@ mod tests {
         // built for tests alone.
         let files = [
             ("config.rs", include_str!("config.rs"), "fn validate_hash"),
+            (
+                "config/error.rs",
+                include_str!("config/error.rs"),
+                "struct InvalidHash",
+            ),
             (
                 "config/credentials.rs",
                 include_str!("config/credentials.rs"),

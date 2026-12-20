@@ -8,19 +8,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-
-use super::Report;
+use super::{LinkError, Report};
+use crate::files::FileContext;
 
 /// Links every shipped skill into `~/.claude/skills`.
-pub(super) fn link_skills(content: &Path, claude: &Path, report: &mut Report) -> Result<()> {
+pub(super) fn link_skills(
+    content: &Path,
+    claude: &Path,
+    report: &mut Report,
+) -> Result<(), LinkError> {
     let source_root = content.join(".claude").join("skills");
     if !source_root.is_dir() {
         return Ok(());
     }
     let target_root = claude.join("skills");
-    fs::create_dir_all(&target_root)
-        .with_context(|| format!("cannot create {}", target_root.display()))?;
+    fs::create_dir_all(&target_root).at("create", &target_root)?;
 
     for (name, source) in shipped_skills(&source_root)? {
         let target = target_root.join(&name);
@@ -35,8 +37,7 @@ pub(super) fn link_skills(content: &Path, claude: &Path, report: &mut Report) ->
                     report.unchanged.push(name);
                 } else if current.starts_with(content) {
                     // Ours, but pointing at an older layout. Replace it.
-                    remove_link(&target)
-                        .with_context(|| format!("cannot remove {}", target.display()))?;
+                    remove_link(&target).at("remove", &target)?;
                     make_symlink(&source, &target)?;
                     report.linked.push(name);
                 } else {
@@ -56,16 +57,19 @@ pub(super) fn link_skills(content: &Path, claude: &Path, report: &mut Report) ->
 }
 
 /// Removes the links this module made.
-pub(super) fn unlink_skills(content: &Path, claude: &Path, report: &mut Report) -> Result<()> {
+pub(super) fn unlink_skills(
+    content: &Path,
+    claude: &Path,
+    report: &mut Report,
+) -> Result<(), LinkError> {
     let target_root = claude.join("skills");
     if !target_root.is_dir() {
         return Ok(());
     }
 
-    let entries = fs::read_dir(&target_root)
-        .with_context(|| format!("cannot read {}", target_root.display()))?;
+    let entries = fs::read_dir(&target_root).at("read", &target_root)?;
     for entry in entries {
-        let entry = entry?;
+        let entry = entry.map_err(LinkError::Entry)?;
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -75,7 +79,7 @@ pub(super) fn unlink_skills(content: &Path, claude: &Path, report: &mut Report) 
         }
         // Only a link into the content directory is ours.
         if fs::read_link(&path).is_ok_and(|target| target.starts_with(content)) {
-            remove_link(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+            remove_link(&path).at("remove", &path)?;
             report
                 .removed
                 .push(entry.file_name().to_string_lossy().into_owned());
@@ -99,11 +103,11 @@ pub(crate) fn remove_link(path: &Path) -> std::io::Result<()> {
 }
 
 /// Every directory under `root` that holds a `SKILL.md`, by name.
-fn shipped_skills(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
+fn shipped_skills(root: &Path) -> Result<BTreeMap<String, PathBuf>, LinkError> {
     let mut found = BTreeMap::new();
-    let entries = fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
+    let entries = fs::read_dir(root).at("read", root)?;
     for entry in entries {
-        let entry = entry?;
+        let entry = entry.map_err(LinkError::Entry)?;
         let path = entry.path();
         if path.is_dir() && path.join("SKILL.md").is_file() {
             found.insert(entry.file_name().to_string_lossy().into_owned(), path);
@@ -113,20 +117,17 @@ fn shipped_skills(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
 }
 
 #[cfg(unix)]
-fn make_symlink(source: &Path, target: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(source, target)
-        .with_context(|| format!("cannot link {} to {}", target.display(), source.display()))
+fn make_symlink(source: &Path, target: &Path) -> Result<(), LinkError> {
+    std::os::unix::fs::symlink(source, target).between("link", target, source)?;
+    Ok(())
 }
 
 #[cfg(windows)]
-fn make_symlink(source: &Path, target: &Path) -> Result<()> {
-    std::os::windows::fs::symlink_dir(source, target).with_context(|| {
-        format!(
-            "cannot link {} to {}. Windows grants this to an administrator, or to any user \
-             with Developer Mode enabled",
-            target.display(),
-            source.display()
-        )
+fn make_symlink(source: &Path, target: &Path) -> Result<(), LinkError> {
+    std::os::windows::fs::symlink_dir(source, target).map_err(|error| LinkError::NotLinked {
+        target: target.to_path_buf(),
+        skill: source.to_path_buf(),
+        source: error,
     })
 }
 
