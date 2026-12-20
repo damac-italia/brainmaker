@@ -391,7 +391,7 @@ mod tests {
         let mut count = 1usize;
         loop {
             let line = format!("line {count}");
-            let extra = if lines.is_empty() { 0 } else { 1 };
+            let extra = usize::from(!lines.is_empty());
             if total + extra + line.len() > bytes {
                 break;
             }
