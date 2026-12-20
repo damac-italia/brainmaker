@@ -836,8 +836,9 @@ changes and the test that proves it.
 1. **Backend as a value.** In `src/schedule.rs`, add `Backend` and the field `backend` to `Agents`. Add
    `Agents::unloaded_for`. `resolve` picks the backend. The tests that depend on the system name their
    backend. Proof: the tests of `schedule.rs` pass on macOS, Linux, and Windows.
-2. **The unit renderer.** In `src/link.rs`, make `shell_quote` `pub(crate)`. In `src/schedule.rs`, delete
-   `shell_word`, call `shell_quote`, and remove `#[cfg(test)]` from `render_systemd` and `systemd_quote`.
+2. **The unit renderer.** In `src/link/program.rs`, make `shell_quote` `pub(crate)`. In
+   `src/schedule.rs`, delete `shell_word`, call `shell_quote`, and remove `#[cfg(test)]` from
+   `render_systemd` and `systemd_quote`.
    `render_systemd` returns a `Result`, because `shell_quote` refuses a control character. Proof: the four
    prototype tests, and a new test `a_systemd_line_reads_back` on Unix. That test reads the `ExecStart=`
    line with a reader of the documented rules, runs it under `/bin/sh` with a fake program, and compares
@@ -851,8 +852,8 @@ changes and the test that proves it.
 4. **Wording.** In `src/link.rs` (`describe`), `src/uninstall.rs` (`question`), and `src/cli.rs` (help text),
    name the kind and the files of the agent. Proof: the tests that name the LaunchAgent in a string now
    name the backend, and `cli::tests::the_help_text_names_no_endpoint` still passes.
-5. **CI.** `.github/workflows/test.yml` needs no change: `systemd_accepts_the_units` runs in the Linux
-   job. Proof: the first Linux run passes, which answers L-10.
+5. **CI.** `.github/workflows/release.yml` needs no change: `systemd_accepts_the_units` runs in the
+   Linux run of its `test` job. Proof: the first Linux run passes, which answers L-10.
 6. **Documents.** `README.md`, `guide.md`, `man/brainmaker.md`, `architecture.md`, and
    `flow.md`: remove "Windows and Linux get no agent", and describe the two unit files and the option
    `--agent-dir` for Linux. Update the `verified` date of each changed document, and run

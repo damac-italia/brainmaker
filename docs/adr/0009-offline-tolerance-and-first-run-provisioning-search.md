@@ -18,7 +18,7 @@ Every path derived from the root outlives the working directory: the skill symbo
 
 ## Decision
 
-When `remote::latest_release` fails and `state.json` names a hash whose `content/` is a directory, `sync` returns `Outcome::Unreachable` instead of the error. `main` prints two `notice:` lines to stderr and exits 0, so the session starts with the content it already had. With nothing installed there is nothing to fall back on, and `--force` asks for a download, so both return the error and exit 1. `status` takes the same view for a different reason: it changes nothing, so an unreachable server is a value to print rather than a reason to exit. It prints `latest    <unknown>` and `state     cannot check: <reason>`.
+When `remote::latest_release` fails and `state.json` names a hash whose `content/` is a directory, `sync` returns `Outcome::Unreachable` instead of the error. `commands::sync` prints two `notice:` lines to stderr and exits 0, so the session starts with the content it already had. With nothing installed there is nothing to fall back on, and `--force` asks for a download, so both return the error and exit 1. `status` takes the same view for a different reason: it changes nothing, so an unreachable server is a value to print rather than a reason to exit. It prints `latest    <unknown>` and `state     cannot check: <reason>`.
 
 `provision::find` takes a `provisioned` flag, which `Config::load` sets from whether `config.enc` already exists. While it is true, step 4 of the search, the working directory, is skipped entirely. Steps 1 to 3 still run, so `--config`, `$BRAINMAKER_CONFIG`, and a file beside the binary can still change the endpoints later.
 

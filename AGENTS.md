@@ -57,9 +57,9 @@ ships to clients.
   Never put an internal host, a customer endpoint, or any personal data into
   any repository file or commit message. Use `api.example.test` as the only
   example host and say "the maintainer", never a person's name.
-- **No URL with a host** may enter the configuration module (`config`), the
-  authentication module (`auth`), or the CLI help text (`cli`). Unit tests fail
-  when one does.
+- **No URL with a host** may enter the configuration module (`src/config.rs` and
+  the files below `src/config/`), the authentication module (`auth`), or the CLI
+  help text (`cli`). Unit tests fail when one does.
 - **Never print, log, or format a client identifier, client secret, or access
   token** into text a person or log can read. The admin commands are the one
   exception: they print client IDs reported by the server so the administrator
@@ -68,8 +68,9 @@ ships to clients.
 - **The diagnostic report and run log hold fixed words, bounded numbers,
   content hashes, and versions, and nothing else.** Never add a free-text field
   (no error message, path, URL, note name, or note text). Failures enter the
-  run log as a `Cause` (`cause`) and refused notes as a `Rule` (`outbox`). Any
-  new word requires matching support on the server, which rejects unknown words.
+  run log as a `Cause` (`cause`) and refused notes as a `Rule` (`outbox::note`).
+  Any new word requires matching support on the server, which rejects unknown
+  words.
 - **The server never tells the client what to send or run.** Nothing a command
   does may depend on the response body of a diagnostic report or removal report.
 - **The removal order is the one thing a client obeys on another party's
@@ -92,7 +93,8 @@ ships to clients.
   empty, in which case the binary obeys no removal orders.
 - **No panics on network data.** The release profile sets `panic = "abort"`, so
   code handling network input must not panic.
-- **Only `main` prints to standard output.** Every other module returns errors
+- **Only `src/main.rs` and the files below `src/commands/` print to standard
+  output.** No other module of `brainmaker` does: each one returns a typed error
   or reports through the `log` closure it receives.
 - **No `#[allow(...)]` attributes.** Do not suppress compiler or clippy lints.
 - **Do not hand-edit managed files.** `arch sync` generates `arch.lock`,
@@ -125,7 +127,8 @@ ships to clients.
 
 - Put unit tests in `#[cfg(test)] mod tests` inside the module they cover.
   Integration tests for scripts or binary contracts belong in `tests/` (such as
-  `tests/release_notes.rs` and `tests/man_page.rs`).
+  `tests/release_notes.rs`, `tests/man_page.rs`, and `tests/command_line.rs`,
+  which compares exit codes and output with `tests/command_line.txt`).
 - Write test names as `snake_case` sentences.
 - Tests must use loopback addresses only, never the real home directory, and
   unique temporary directories under `std::env::temp_dir()`.

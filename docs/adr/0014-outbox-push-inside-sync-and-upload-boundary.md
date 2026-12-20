@@ -18,7 +18,7 @@ Push is the first path from the disk to the network. A symbolic link in the outb
 
 ## Decision
 
-Push is code inside `sync`, in `outbox`, and `sync` creates `outbox/` with mode `0700` when it is missing, for the same reason. `main` keeps the result of the content step, runs the outbox steps, and then returns that result. The outbox steps are `whoami`, then push, and they run only when this run received a `sync` token, which proves that the issuer answered. A failed content step does not stop them, because the server that has no content to serve can still take a note. Each of their failures is a notice. Push makes no request at all when no note is ready.
+Push is code inside `sync`, in `outbox`, and `sync` creates `outbox/` with mode `0700` when it is missing, for the same reason. `commands::sync` keeps the result of the content step, runs the outbox steps, and then returns that result. The outbox steps are `whoami`, then push, and they run only when this run received a `sync` token, which proves that the issuer answered. A failed content step does not stop them, because the server that has no content to serve can still take a note. Each of their failures is a notice. Push makes no request at all when no note is ready.
 
 Push holds `.outbox.lock` without waiting, and a run that finds it held sends nothing. It records its last success in `push.json`, never in `state.json`. `sync` is the only writer of `state.json`, under `.lock`, and a second writer under another lock could lose an update.
 

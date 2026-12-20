@@ -4,11 +4,13 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
-- Raised `anyhow` to 1.0.105, `serde` to 1.0.230, `serde_json` to 1.0.157, `ureq` to 3.5.2, and `zip` to 9.10.0. `sync` now refuses an archive entry that is larger than its declared size, and skips an entry that carries a drive letter inside its path.
+- Some error messages and some debug output could show a secret. They no longer do.
+- `sync` now refuses an archive entry that is larger than its declared size, and skips an entry that carries a drive letter inside its path.
 - `sync` and `self-update` now release the run lock as soon as they finish, so a child process that still holds a copy of the file does not keep the lock.
+- Raised `serde` to 1.0.230, `serde_json` to 1.0.157, `ureq` to 3.5.2, and `zip` to 9.10.0, and replaced `anyhow` with `thiserror` 2.0.21.
 - Every dependency requirement is pinned to an exact version, with default features off and only the used features named, and `rust-toolchain.toml` pins Rust 1.96.1. `tools/check` is the one gate: it checks the shell scripts, formatting, clippy with `-D warnings`, the arch rules, and the tests.
 - GitHub now holds only the release workflow, which tests the code on all three systems, builds the release, and signs and publishes it only for a tag. The release notes come from this file, through `tools/release-notes`.
-- Reorganized the documentation to match `arch` with manual pages (`brainmaker(1)`, `brainmaker-sign(1)`, `brainmaker.env(5)`), numbered ADRs, symbol-based flow citations, and `arch check` enforced in `tools/check`.
+- The documentation is new in structure: a guide for operators and administrators, a release guide, the manual pages `brainmaker(1)`, `brainmaker-sign(1)`, and `brainmaker.env(5)`, and one numbered record for each design decision. `docs/INDEX.md` lists every document.
 
 ## 0.1.10 (2026-10-07)
 

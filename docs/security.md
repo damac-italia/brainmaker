@@ -171,7 +171,8 @@ The admin commands print the client IDs returned by the server so the
 administrator can distinguish a user's machines and pass `--client` to
 `admin syncs`, `admin diagnose`, or `admin retire`; a client ID alone
 authenticates nothing. Unit tests (`the_credentials_summary_never_shows_the_secret`,
-`the_credentials_debug_output_never_shows_the_secret`, and
+`the_credentials_debug_output_never_shows_the_secret`,
+`the_settings_debug_output_never_shows_a_value`, and
 `the_cache_debug_output_never_shows_the_token`) enforce credential redaction.
 The diagnostic report and run log hold no credentials either, enforced by
 `a_report_holds_no_credential_no_path_and_nothing_of_a_note`. HTTP 401 and 403
@@ -193,7 +194,7 @@ names a deployment host or route layout (see
 The base URL, OAuth2 endpoint, and custom routes arrive only in the
 provisioning file, which is sealed and deleted on first use. A public release
 therefore reveals which versions exist and nothing about where they are served.
-`config::check_route` checks all ten route paths before use, rejecting `://`,
+`config::routes::check_route` checks all ten route paths before use, rejecting `://`,
 `..` path segments, spaces, and any character invalid in a URL path.
 
 ## Secret handling
@@ -465,9 +466,9 @@ the software manifest rule so token-like strings cannot fit.
 
 The local run log file (`diagnostics.jsonl`) is treated as untrusted input
 because any process running as the user can edit it. Before sending,
-`diagnostics::read_log` refuses symbolic links, reads at most 512 KiB, parses
-each line into a typed `Event`, validates every value, and skips any line that
-fails. The server enforces the same schema and stores no unrecognized values.
+`diagnostics::run_log::read_log` refuses symbolic links, reads at most 512 KiB,
+parses each line into a typed `Event`, validates every value, and skips any line
+that fails. The server enforces the same schema and stores no unrecognized values.
 
 To report Claude wiring, the client reads `~/.claude/settings.json`,
 `~/.claude/CLAUDE.md`, and symlink targets under `~/.claude/skills/`, sending
@@ -551,18 +552,20 @@ Treat synced content as known to every person who received it.
 
 Every network and file cap reads one byte past the limit so oversized bodies
 fail rather than silently truncating. Response caps measure bytes after
-decompression. The constants are defined in the `config`, `remote`,
-`diagnostics`, `outbox`, `provision`, and `admin` modules.
+decompression. The constants are defined in the `config`, `provision`,
+`remote`, `diagnostics::report`, `diagnostics::run_log`, `admin`, and
+`admin::pull_outbox` modules.
 
 ## Dependency policy
 
-| Crate | Requirement | Role |
-|---|---|---|
-| `anyhow` | `=1.0.105` | Error context |
-| `ring` | `=0.17.14` | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
-| `serde`, `serde_json` | `=1.0.230`, `=1.0.157` | Manifest, state, and `settings.json` parsing (`serde_json` with `preserve_order`) |
-| `ureq` | `=3.5.2` | HTTP client with TLS through `ring` |
-| `zip` | `=9.10.0` | Archive extraction with `deflate-flate2-zlib-rs` only (no zopfli compressor) |
+| Crate | Requirement | Features | Role |
+|---|---|---|---|
+| `ring` | `=0.17.14` | `alloc`, `dev_urandom_fallback` | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
+| `serde` | `=1.0.230` | `derive`, `std` | Typed parsing of manifests, server answers, and state files |
+| `serde_json` | `=1.0.157` | `preserve_order`, `std` | JSON, with the key order of `settings.json` kept |
+| `thiserror` | `=2.0.21` | `std` | The derived error types of the modules |
+| `ureq` | `=3.5.2` | `gzip`, `rustls` | HTTP client with TLS through `ring` |
+| `zip` | `=9.10.0` | `deflate-flate2-zlib-rs` | Archive extraction (no zopfli compressor) |
 
 Every requirement in `Cargo.toml` is an exact `=` pin with
 `default-features = false` and only the required features enabled. The release

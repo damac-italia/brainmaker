@@ -18,7 +18,7 @@ The provisioning file is the only source of endpoints, and every route name is c
 
 ## Decision
 
-No endpoint is compiled into the binary, and no URL leaves this repository in either direction. Every URL arrives in a provisioning file. `config::tests::no_endpoint_is_compiled_into_this_module` reads `config.rs` at compile time and fails when a scheme is followed by a host character outside the test module. `auth::tests::no_endpoint_is_compiled_into_this_module` does the same for `auth.rs`, and `cli::tests::the_help_text_names_no_endpoint` does the same for the help text.
+No endpoint is compiled into the binary, and no URL leaves this repository in either direction. Every URL arrives in a provisioning file. `config::tests::no_endpoint_is_compiled_into_this_module` reads `config.rs` and each production file below `config/` at compile time and fails when a scheme is followed by a host character outside the test module. `auth::tests::no_endpoint_is_compiled_into_this_module` does the same for `auth.rs`, and `cli::tests::the_help_text_names_no_endpoint` does the same for the help text.
 
 The release publishes no URL either. The manifest carries a version and one SHA-256 per platform, and the client derives the download address from its own base URL and `BRAINMAKER_SOFTWARE_BINARY_PATH`. All ten route names are configurable, so a deployment that sets every route key keeps its whole URL layout out of the repository, out of the workflow logs, out of the release notes, and out of the release assets.
 
