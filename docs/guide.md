@@ -215,6 +215,39 @@ when a note is ready. A credential whose issuer client does not have that scope
 keeps syncing, and its notes stay. `sync` treats every push failure as a notice
 and exits 0; `push` exits 1 when a note stays.
 
+### A note was rejected
+
+A note moves to `~/.brainmaker/outbox/rejected/` when it breaks a rule here
+or the server refuses it, beside `<name>.reason.txt`. Claude reports rejected
+notes at the start of a session and can do this work. To correct one yourself:
+
+1. Look in `~/.brainmaker/outbox/rejected/` and read `<name>.reason.txt`.
+2. Correct the note. The usual causes are a missing `kind`, a `kind` outside
+   `fact`, `decision`, `anomaly`, and `question`, and no `---` on the first
+   line.
+3. Save the corrected copy in `~/.brainmaker/outbox/` under a valid name that
+   no file there has; it may be the name the note had.
+4. Wait 60 seconds and run `brainmaker push`, or let the next `sync` send it.
+5. When the corrected copy is in `~/.brainmaker/outbox/sent/`, remove the
+   rejected note and its `.reason.txt`.
+
+An empty note has nothing to send: remove it and its `.reason.txt`.
+
+A valid note, `2026-01-31-invoice-dates.md`, looks like this:
+
+```markdown
+---
+kind: fact
+domain: billing
+---
+
+# Invoice dates
+
+An invoice carries the date of the delivery.
+```
+
+Nothing left in `rejected/` stops a corrected note from being sent.
+
 ### Replace the binary
 
 ```bash
@@ -262,11 +295,17 @@ other credential gets the list above, one with both scopes included, and so does
 a run with no credential. When the issuer gives no clear answer, `link` stops
 and changes nothing.
 
-`session-context` prints the JSON that the hook returns: the shared briefing
-and the working notes, each file capped so one growing file cannot crowd out the
-rest, then the operator name, the outbox path, and the count of notes that wait
-and that were rejected. It reads local files only. It is registered by `link`
-and is not meant to be run by hand.
+`session-context` prints the JSON that the hook returns. The whole text stays
+within the 10,000 characters that Claude Code takes from a hook, so Claude
+Code puts the whole text in front of Claude, not only a preview. The header
+and the outbox section come first, and the content files share the room left
+in order: the briefing, then the working notes. A briefing of about 6,000
+bytes or less fits beside the outbox section, even with rejected notes, and
+reaches Claude with no extra read; a file that does not fit is cut at a line
+end and its notice says where to read on. It reads local files only. It is
+registered by `link` and is not meant to be run by hand. See
+[brainmaker(1)](man/brainmaker.md#session-context-output) for the order of the
+files, the limit, and the exception for a long installation path.
 
 #### Cowork
 
