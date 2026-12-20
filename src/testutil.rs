@@ -136,16 +136,14 @@ pub fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     bytes
 }
 
-/// A base URL that nothing listens on, which stands for a server that cannot be
-/// reached.
+/// A base URL whose port refuses every connection, which stands for a server
+/// that cannot be reached.
 ///
-/// The function takes a free port from the operating system and gives it back,
-/// so a request to the URL fails to connect.
+/// The port is a fixed one below the range from which a system takes a free
+/// port. A free port that this function gave back could go to the [`Server`]
+/// of another test, and that server would then answer the request.
 pub fn closed_port_base() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port is free");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
+    "http://127.0.0.1:1".to_string()
 }
 
 /// One request as the server received it.
@@ -627,6 +625,20 @@ mod tests {
         assert_eq!(form_value(b"a=1", "scope"), None);
         assert_eq!(decode("100%"), "100%");
         assert_eq!(decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn the_closed_port_refuses_a_connection_and_is_never_handed_out() {
+        let base = closed_port_base();
+        let address = base.strip_prefix("http://").unwrap();
+        let (_, port) = address.rsplit_once(':').unwrap();
+
+        // A system hands out no port below 1024 as a free one.
+        assert!(port.parse::<u16>().unwrap() < 1024, "got the port {port}");
+        assert_eq!(
+            TcpStream::connect(address).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[test]
