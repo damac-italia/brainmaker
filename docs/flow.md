@@ -13,9 +13,10 @@ push of the outbox, the diagnostic report, the `self-update` command, `link` wit
 the `uninstall` command, the removal order, and the admin commands. `status` reuses
 the first two paths and then reads both remote endpoints without writing anything. Because it
 writes nothing, an endpoint it cannot reach becomes a value it prints rather than a reason to exit:
-`main::print_latest_content` prints `latest    <unknown>` and `state     cannot check: <reason>`.
-A removal order is a value too: `main::print_latest_content` prints that the order waits, and
-`status` removes nothing.
+`commands::status::print_latest_content` prints `latest    <unknown>` and
+`state     cannot check: <reason>`. A removal order is a value too:
+`commands::status::print_latest_content` prints that the order waits, and `status` removes
+nothing.
 
 ## Settings load
 
@@ -28,6 +29,7 @@ sequenceDiagram
     participant config
     participant provision
     participant secretstore
+    participant url
     main->>config: load(options, log)
     config->>config: make --dir absolute, else ~/.brainmaker
     config->>provision: find(--config, config.enc exists)
@@ -125,9 +127,9 @@ Steps:
    then carries no `Authorization` header.
 2. `auth::bearer` returns the cached token for the scope while it stays usable.
 3. `auth::request_token` posts `grant_type=client_credentials&scope=<scope>` with HTTP
-   Basic, and reads the response body up to 64 KiB. An answer of 400
-   or 401 whose `error` is `invalid_scope` becomes `InvalidScope` at
-   `auth::reject`, which a caller can tell apart from every other failure.
+   Basic, and reads the response body up to 64 KiB. An answer of 400 or 401 whose `error` is
+   `invalid_scope` becomes `auth::TokenError::InvalidScope` at `auth::reject`. A caller tests it
+   with `auth::AuthError::is_invalid_scope` and tells it apart from every other failure.
 4. `auth::request_token` refuses a `token_type` other than `Bearer`, in any case. A
    response with no `token_type` passes.
 5. `auth::check_token` refuses a token that is empty, longer than 8192 bytes, or holds
@@ -147,30 +149,30 @@ file changes, so `content/` stays as it was.
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant sync
     participant lock
     participant remote
     participant API
     participant archive
     participant state
-    main->>sync: sync(config, force, log)
+    commands->>sync: sync(config, force, log)
     sync->>sync: restore_stranded()
     sync->>remote: latest_release(config, report headers)
     remote->>API: GET {base}/{latest hash route}
     API-->>remote: {"payload": "...", "signature": "..."}
     remote-->>sync: Latest: a release, or a removal order
     alt the answer was 410 with a removal order that this client trusts
-        sync-->>main: Removal
+        sync-->>commands: Removal
     else the request failed, content/ exists and not --force
-        sync-->>main: Unreachable
+        sync-->>commands: Unreachable
     else hash matches state.json and content/ exists and not --force
-        sync-->>main: UpToDate
+        sync-->>commands: UpToDate
     else
         sync->>sync: check_order(installed sequence, offered sequence)
         sync->>lock: acquire(.lock, 30 s)
         alt the lock is still held, content/ exists and not --force
-            sync-->>main: Busy
+            sync-->>commands: Busy
         else
             sync->>state: read again, then check_order again
             sync->>remote: download_archive(hash, .download.zip)
@@ -178,7 +180,7 @@ sequenceDiagram
             sync->>archive: extract(.download.zip, .staging)
             sync->>sync: swap(content, .staging, .trash)
             sync->>state: write(state.json, hash, sequence)
-            sync-->>main: Updated
+            sync-->>commands: Updated
         end
     end
 ```
@@ -226,13 +228,14 @@ Steps:
     alike.
 16. `sync::install` writes `state.json` with the hash and the sequence, only after
     the swap succeeded. The lock is released when `sync` returns.
-17. `main::sync_command` keeps the result of the content step. When it is a removal
-    order, it obeys it and ends the run there. Otherwise it runs the outbox steps,
-    which [Push](#push) describes, then writes the lines of this run to the run log
-    and sends the diagnostic report when one is due, which
+17. `commands::sync::sync_command` keeps the result of the content step. When it is a
+    removal order, it obeys it and ends the run there. Otherwise it runs the outbox
+    steps, which [Push](#push) describes, then writes the lines of this run to the run
+    log and sends the diagnostic report when one is due, which
     [Diagnostic report](#diagnostic-report) describes. Only then does it return a
     content error.
-18. `main::sync_command` runs the software check unless `--no-update-check` was given.
+18. `commands::sync::sync_command` runs the software check unless `--no-update-check` was
+    given.
 
 ### The swap and its rollback
 
@@ -273,18 +276,18 @@ A run that is killed between steps 1 and 2 leaves no `content/`. Step 2 of the n
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant outbox
     participant auth
     participant API
     participant disk as outbox/
-    main->>outbox: ensure_dir(config), mode 0700
-    main->>auth: received(config, sync)?
+    commands->>outbox: ensure_dir(config), mode 0700
+    commands->>auth: received(config, sync)?
     alt this run received a sync token
-        main->>outbox: update_operator(config)
+        commands->>outbox: update_operator(config)
         outbox->>API: GET {base}/{whoami route}
         outbox->>outbox: write operator, or delete it on null
-        main->>outbox: push(config, log)
+        commands->>outbox: push(config, log)
         outbox->>outbox: take .outbox.lock without waiting
         outbox->>disk: list the .md entries, check each one
         alt a note is ready
@@ -300,42 +303,43 @@ sequenceDiagram
 
 Steps:
 
-1. `main::outbox_steps` creates `outbox/` with mode `0700` through
+1. `commands::sync::outbox_steps` creates `outbox/` with mode `0700` through
    `outbox::ensure_dir`, because a Mac that linked before the outbox existed never
    runs `link` again.
-2. `main::outbox_steps` stops the steps when this run received no `sync` token. The
-   issuer then did not answer, and a further request would only wait.
-3. `main::outbox_steps` asks `whoami`.
+2. `commands::sync::outbox_steps` stops the steps when this run received no `sync`
+   token. The issuer then did not answer, and a further request would only wait.
+3. `commands::sync::outbox_steps` asks `whoami`.
    `outbox::update_operator` writes a name
    that matches the operator rule to `operator`, and deletes the file on `null`. A failure prints a
    notice and leaves the file.
-4. `main::outbox_steps` runs the push.
+4. `commands::sync::outbox_steps` runs the push.
    `outbox::push` takes
    `.outbox.lock` without waiting, and a run that finds it held sends nothing.
 5. `outbox::push` checks each `.md` entry through
-   `outbox::check`. A symbolic link, and anything that is not a regular file,
+   `outbox::push::check`. A symbolic link, and anything that is not a regular file,
    is refused there; a file that changed in the last 60 seconds waits. Then the
    name rule, the 64 KiB cap, and the frontmatter rules apply, and
-   `outbox::read_capped` refuses a file that is not the file that was checked. A
-   refused file moves to `rejected/` through `outbox::reject`, beside its reason.
-   Each refusal also names its rule as one word of `outbox::Rule`, which is all
-   that the run log keeps of it.
+   `outbox::push::read_capped` refuses a file that is not the file that was checked.
+   A refused file moves to `rejected/` through `outbox::push::reject`, beside its
+   reason. Each refusal also names its rule as one word of `outbox::Rule`, which is
+   all that the run log keeps of it.
 6. `outbox::push` returns when no note is ready, before any request.
-7. `outbox::push` asks for an `outbox:write` token. `InvalidScope` stops the
-   run with a notice, and every note stays.
+7. `outbox::push` asks for an `outbox:write` token. `auth::TokenError::InvalidScope`,
+   which callers test through `auth::AuthError::is_invalid_scope`, stops the run with
+   a notice, and every note stays.
 8. `outbox::push` orders the notes oldest first, and sends each one through
    `remote::post_note`.
 9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/`. The month comes from
-   `received_at`, and `outbox::received_month` gives `unknown` for any other
+   `received_at`, and `outbox::push::received_month` gives `unknown` for any other
    shape. A `400` or a `413` moves it to `rejected/`. Every other answer, and a
    failure to reach the server, keeps it and stops the run.
-10. `outbox::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
+10. `outbox::push::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
 11. `outbox::push` writes `push.json` when the run sent a note. The lock is
     released when `push` returns.
 
 Under `sync`, each failure of these steps prints one `notice:` line, which `--quiet` hides, and the
 exit code stays as the content step decided. `push` alone exits 1 at
-`main::push` when a note had to stay.
+`commands::push::push` when a note had to stay.
 
 ## Diagnostic report
 
@@ -344,41 +348,37 @@ steps 1 and 2 alone: they write their lines, and send nothing.
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant diagnostics
     participant disk as root directory
     participant auth
     participant API
-    main->>diagnostics: Run::content, Run::operator, Run::pushed
-    main->>diagnostics: Run::save(config)
+    commands->>diagnostics: Run::content, Run::operator, Run::pushed
+    commands->>diagnostics: Run::save(config)
     diagnostics->>disk: append the lines to diagnostics.jsonl, cut it past 256 KiB
-    main->>diagnostics: send(config)
+    commands->>diagnostics: send(config)
     alt no sync token, or the interval has not passed, or the lock is held
-        diagnostics-->>main: NoToken, NotDue, or Busy
+        diagnostics-->>commands: NoToken, NotDue, or Busy
     else
         diagnostics->>disk: read diagnostics.jsonl, parse and check each line
         diagnostics->>disk: read the state: state.json, outbox/, push.json, ~/.claude
         diagnostics->>auth: bearer(config, sync), from the cache
         diagnostics->>API: POST {base}/{diagnostics route}
         diagnostics->>disk: write diagnostics.json
-        diagnostics-->>main: Stored or Failed
+        diagnostics-->>commands: Stored or Failed
     end
 ```
 
 Steps:
 
-1. Each step of a command gives its result to a `Run`.
-   `Run::content`
-   turns the content step into one line, and
-   `Run::pushed`
-   turns the push into one line for the notes sent, one for each rule that a note broke, one for
-   the notes that wait, and one for a stop. A failure enters a line as the word that
-   `cause::of` reads from the
-   error, never as its text.
-2. `main::diagnostics_step` saves the run.
-   `diagnostics::append` refuses a
-   log that is not a regular file, and appends the lines in one write.
-   `diagnostics::cut` cuts a log of more than 256 KiB
+1. Each step of a command gives its result to a `Run`. `Run::content` turns the
+   content step into one line, and `Run::pushed` turns the push into one line for the
+   notes sent, one for each rule that a note broke, one for the notes that wait, and
+   one for a stop. A failure enters a line as the word that `cause::of` reads from the type
+   of the error, never as the text that `cause::chain` writes for a person.
+2. `commands::sync::diagnostics_step` saves the run.
+   `diagnostics::run_log::append` refuses a log that is not a regular file, and appends
+   the lines in one write. `diagnostics::run_log::cut` cuts a log of more than 256 KiB
    to its newest 128 KiB, at the start of a line.
 3. `diagnostics::send` stops
    when this run received no `sync` token: the issuer did not answer, so no request is made.
@@ -388,18 +388,17 @@ Steps:
    so a `sync` soon after it reports what it changed.
 5. `diagnostics::send`
    takes `.diagnostics.lock` without waiting. A run that finds it held sends nothing.
-6. `diagnostics::read_log` reads the run log, refuses a symbolic link and
+6. `diagnostics::run_log::read_log` reads the run log, refuses a symbolic link and
    anything that is not a regular file, keeps a line only when it parses as an
    event, and `Event::is_valid` checks every value of it.
-7. `diagnostics::unsent`
-   takes the lines after the last one that the server holds, the oldest first, and 200 at most.
-8. `diagnostics::state` reads the
-   state from local files. `link::bridge`
-   reads which pieces of the bridge are in `~/.claude`, and changes nothing there.
+7. `diagnostics::run_log::unsent` takes the lines after the last one that the server
+   holds, the oldest first, and 200 at most.
+8. `diagnostics::state::state` reads the state from local files. `link::bridge` reads
+   which pieces of the bridge are in `~/.claude`, and changes nothing there.
    `outbox::ignored_count` counts the entries in the outbox that
    push does not read as a note, such as a file with another ending than `.md`, or a folder.
-9. `diagnostics::render` writes
-   the report from those values, and takes fewer lines until it fits in 64 KiB.
+9. `diagnostics::report::render` writes the report from those values, and takes fewer
+   lines until it fits in 64 KiB.
 10. `diagnostics::send`
     sends it through `remote::post_diagnostics`, with the `sync`
     token of the run and 10 seconds in all.
@@ -416,20 +415,20 @@ report, which `--quiet` hides, and its exit code stays as the content step decid
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant selfupdate
     participant remote
     participant API
     participant signature
     participant staged as staged binary
     participant link
-    main->>selfupdate: check(config)
+    commands->>selfupdate: check(config)
     selfupdate->>remote: fetch_text(the software manifest route)
     remote->>API: GET {base}/{software manifest route}
     API-->>selfupdate: {"payload": "...", "signature": "..."}
     selfupdate->>signature: verify(payload, signature)
     selfupdate->>selfupdate: parse payload, validate version, pick platform key
-    main->>selfupdate: apply(config, version, build)
+    commands->>selfupdate: apply(config, version, build)
     selfupdate->>selfupdate: check the sha256, take .update.lock
     selfupdate->>selfupdate: binary_url(version, platform) from the base URL
     selfupdate->>selfupdate: remove leftovers, check_writable(install directory)
@@ -536,13 +535,13 @@ Steps:
 4. Every other credential goes on here. `link::link` fails when the content
    directory does not exist yet, and creates `outbox/` with mode `0700`.
 5. `link::link` links the skills and copies the program under the root.
-6. `link::link` builds the command prefix. `link::shell_quote`
+6. `link::link` builds the command prefix. `link::program::shell_quote`
    writes each path as one double-quoted shell word, puts a backslash before `$`, the backtick,
    `"`, and `\`, and refuses a path that holds a control character.
 7. `link::link` writes the hook into `settings.json` and the block into
    `CLAUDE.md`. A file that exists but cannot
    be read as text fails the run and stays as it is. A `CLAUDE.md` whose markers are not one start
-   followed by one end fails the run too. `link::write_atomic` writes each file through
+   followed by one end fails the run too. `link::files::write_atomic` writes each file through
    a temporary file and a rename, keeps the mode of an existing file, and keeps a symbolic link as
    a link.
 8. `link::link` installs the agent with the same command prefix the hook runs.
@@ -563,20 +562,20 @@ entry that ends with `# brainmaker-link`, so a command of yours in the same grou
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant uninstall
     participant link
     participant disk as root directory
-    main->>main: ask the question, unless --yes
-    main->>uninstall: uninstall(layout, claude, agents, Keep, log)
+    commands->>commands: ask the question, unless --yes
+    commands->>uninstall: uninstall(layout, claude, agents, Keep, log)
     alt the root exists and holds neither mark
-        uninstall-->>main: Report, unrecognised
+        uninstall-->>commands: Report, unrecognised
     else
         uninstall->>link: remove_bridge(content, claude, agents)
         uninstall->>disk: remove content, temporaries, lock files, the program copy
         uninstall->>disk: remove state.json and config.enc
         uninstall->>disk: remove bin, confidential, the root, when empty
-        uninstall-->>main: Report
+        uninstall-->>commands: Report
     end
 ```
 
@@ -584,9 +583,9 @@ Steps:
 
 1. `main::run` sends `uninstall` down its own path before `Config::load`, so no
    setting is read and no provisioning file is imported.
-2. `main::uninstall` fails when stdin is not a terminal and `--yes` was not given.
-   Otherwise the question prints past `--quiet`, and any answer but `y` or `yes` exits 0 with
-   `Nothing was removed.`
+2. `commands::uninstall::uninstall` fails when stdin is not a terminal and `--yes` was not
+   given. Otherwise the question prints past `--quiet`, and any answer but `y` or `yes` exits 0
+   with `Nothing was removed.`
 3. `uninstall::uninstall` stops the run with nothing changed when the root
    exists and holds neither a parsable `state.json` nor a sealed `confidential/config.enc`.
 4. `uninstall::uninstall` resolves the running program before any file goes,
@@ -625,18 +624,18 @@ The administrator signs a removal order for one client and stores it on the serv
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant admin
     participant removal
     participant API
-    main->>admin: retire_plan(config, selector)
+    commands->>admin: retire_plan(config, selector)
     admin->>API: GET {base}/{admin clients route}
     admin->>API: GET {base}/{admin clients route}/<client_id>/removal, for each retired client
-    admin-->>main: the clients that get an order, and the ones that hold one
-    main->>removal: Signer::load(key file)
+    admin-->>commands: the clients that get an order, and the ones that hold one
+    commands->>removal: Signer::load(key file)
     removal->>removal: sign a probe, check it against REMOVAL_KEYS
-    main->>main: ask the question, unless --yes
-    main->>admin: retire(config, signer, targets, outbox, log)
+    commands->>commands: ask the question, unless --yes
+    commands->>admin: retire(config, signer, targets, outbox, log)
     loop each client
         admin->>removal: order(client ID, outbox)
         admin->>API: PUT {base}/{admin clients route}/<client_id>/removal
@@ -646,21 +645,22 @@ sequenceDiagram
 
 Steps:
 
-1. `main::admin_retire` takes the operator, or the client ID of `--client`, and asks
-   for the plan. `admin::retire_plan` reads the fleet view through
-   `admin::selected`, which fails when it names no client for the selector.
+1. `commands::admin::admin_retire` takes the operator, or the client ID of `--client`,
+   and asks for the plan. `admin::retire_plan` reads the fleet view through
+   `admin::fleet::selected`, which fails when it names no client for the selector.
 2. For a retired client alone, `admin::retire_plan` reads the removal that the server
-   holds. A client that holds an order gets no second one, and `main::admin_retire` says so. With no client
-   left, the run prints `Nothing to store.` and exits 0.
-3. `main::admin_retire` loads the removal key, before the question, from `--key` or from
-   `removal-signing.key` under the root. `Signer::load` reads the file as a
-   PKCS#8 Ed25519 key in hexadecimal, and stops the run when `REMOVAL_KEYS` of this
+   holds. A client that holds an order gets no second one, and
+   `commands::admin::admin_retire` says so. With no client left, the run prints
+   `Nothing to store.` and exits 0.
+3. `commands::admin::admin_retire` loads the removal key, before the question, from
+   `--key` or from `removal-signing.key` under the root. `Signer::load` reads the file as
+   a PKCS#8 Ed25519 key in hexadecimal, and stops the run when `REMOVAL_KEYS` of this
    build does not hold the key.
-4. `main::admin_retire` prints the question that `admin::retire_question`
-   builds: each client with its last sync, its version, and its platform, and what goes. With no
-   terminal on stdin and no `--yes`, the run fails before it. Any answer but `y` or `yes` prints
-   `Nothing was stored.` and exits 0.
-5. `main::admin_retire` runs `admin::retire`. For each client,
+4. `commands::admin::admin_retire` prints the question that `admin::retire_question`
+   builds: each client with its last sync, its version, and its platform, and what goes.
+   With no terminal on stdin and no `--yes`, the run fails before it. Any answer but `y` or
+   `yes` prints `Nothing was stored.` and exits 0.
+5. `commands::admin::admin_retire` runs `admin::retire`. For each client,
    `Signer::order` signs an order with the time now, and
    `admin::retire` sends it with the `outbox:read` token, through
    `remote::put_admin`.
@@ -673,31 +673,31 @@ Steps:
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant sync
     participant remote
     participant removal
     participant API
     participant uninstall
-    main->>sync: sync(config, force, log)
+    commands->>sync: sync(config, force, log)
     sync->>remote: latest_release(config, report headers)
     remote->>API: GET {base}/{latest hash route}
     API-->>remote: 410, {"error": "...", "removal": {"payload": "...", "signature": "..."}}
     remote->>removal: read(config, envelope)
     alt the signature, the shape, or the client ID fails
-        removal-->>remote: error, with the status 410 and a cause
+        removal-->>remote: error, with status 410
         remote-->>sync: error
-        sync-->>main: Unreachable, or the error
+        sync-->>commands: Unreachable, or the error
     else
         removal-->>remote: Order
         remote-->>sync: Latest::Removal
-        sync-->>main: Removal
-        main->>removal: obey(config, order, log)
+        sync-->>commands: Removal
+        commands->>removal: obey(config, order, log)
         removal->>removal: wait for the install lock, then release it
         removal->>uninstall: uninstall(layout, claude, no agent, Keep or Remove, log)
         removal->>API: POST {base}/{diagnostics route}/removal
         removal->>removal: on a Mac, delete the list of the hourly agent, then unload the agent
-        removal-->>main: Removed
+        removal-->>commands: Removed
     end
 ```
 
@@ -707,19 +707,20 @@ Steps:
    other status, and reads its body once. It looks for a `removal` object in it. With
    none, the answer is an error like any other status.
 2. `removal::read` checks the signature over the payload bytes against
-   `signature::REMOVAL_KEYS`, before anything parses the payload. A failure carries the cause
-   `signature` and the status `410`.
+   `signature::REMOVAL_KEYS`, before anything parses the payload. `cause::of` reads such
+   a failure as the cause `signature` and the status `410`.
 3. `removal::read` parses the payload into a type that refuses a field it does not
    know, refuses any order but `remove`, and compares the signed client ID with the
-   identifier of this client. Each of these failures carries the cause `other` and the
-   status `410`.
+   identifier of this client. `cause::of` reads each of these failures as the cause `other`
+   and the status `410`.
 4. An order that fails a check is a failed content check. Steps 4 to 18 of [Sync](#sync) then run
    as for a server that cannot be reached, and the run log gets the line `content.unreachable`
    with the status and the cause.
 5. `sync::sync` returns the order that passed, and
-   `main::sync_command` hands it to `main::remove_on_order`. No outbox step and
-   no diagnostic report runs after it. `main::remove_on_order` prints that the
-   administrator ordered the removal, past `--quiet`.
+   `commands::sync::sync_command` hands it to `commands::sync::remove_on_order`.
+   No outbox step and no diagnostic report runs after it.
+   `commands::sync::remove_on_order` prints that the administrator ordered the
+   removal, past `--quiet`.
 6. `removal::obey` takes the Claude directory and the agent location: the
    default ones, as `uninstall` takes them with no `--claude-dir`.
 7. `removal::obey` waits up to 30 seconds for the install lock, so that a run
@@ -742,8 +743,8 @@ Steps:
     reverse of `unlink`, and it comes after the report, for one reason: the hourly agent is the
     usual caller of this `sync`, and launchd stops the processes of a job when it unloads the
     job. Nothing is left to do when that happens.
-12. `main::remove_on_order` prints that brainmaker is removed, and what stays. A run that
-    its own agent started can end in step 11, before these lines.
+12. `commands::sync::remove_on_order` prints that brainmaker is removed, and what stays.
+    A run that its own agent started can end in step 11, before these lines.
 
 Failure paths:
 
@@ -766,12 +767,12 @@ other command does, then asks for a token with the scope `outbox:read`.
 
 ```mermaid
 sequenceDiagram
-    participant main
+    participant commands
     participant admin
     participant auth
     participant API
     participant dir as DIR
-    main->>admin: pull_outbox(config, DIR, log)
+    commands->>admin: pull_outbox(config, DIR, log)
     admin->>admin: DIR is a directory, take .admin.lock
     loop until a page is empty or brings nothing to disk, or 1000 notes
         admin->>auth: bearer(config, outbox:read)
@@ -786,36 +787,37 @@ sequenceDiagram
 
 Steps of `admin pull-outbox`:
 
-1. `main::admin_pull_outbox` runs the command with the directory that the parser took.
+1. `commands::admin::admin_pull_outbox` runs the command with the directory that the
+   parser took.
 2. `admin::pull_outbox` refuses a directory that does not exist, before any request,
    so a wrong working directory writes nothing.
 3. `admin::pull_outbox` takes `.admin.lock` without waiting, and then removes the temporary
    files that a stopped run left in the directory.
-4. `admin::pull_outbox` reads one page of 100 notes. `InvalidScope` becomes
-   `this credential cannot read the outbox` at `admin::with_scope_hint`.
-5. `admin::place` checks the operator, the client ID, the name, `received_at`,
+4. `admin::pull_outbox` reads one page of 100 notes. `impl From<RemoteError> for AdminError`
+   in `src/admin.rs` turns a refused scope into `AdminError::NoReadScope`.
+5. `admin::pull_outbox::place` checks the operator, the client ID, the name, `received_at`,
    the kind, the domain, the flags, and the size again, and compares the SHA-256 of
    the text with the one the server stored.
-6. `admin::place` takes the date from `received_at`, and sets `author` and
-   `review_flags` through `admin::stamp`.
-7. `admin::write_new` writes a flushed temporary file and hard-links it. A name that
-   holds the same bytes counts as written, and a name that holds other bytes gets a
-   number.
+6. `admin::pull_outbox::place` takes the date from `received_at`, and sets `author` and
+   `review_flags` through `admin::pull_outbox::stamp`.
+7. `admin::pull_outbox::write_new` writes a flushed temporary file and hard-links it. A
+   name that holds the same bytes counts as written, and a name that holds other bytes
+   gets a number.
 8. `admin::pull_outbox` acknowledges the notes of the page that are on disk, and stops
    the loop on an empty page, on a page that brings no note to disk, or after 1000
    notes.
 9. A note that could not be written stays unacknowledged, and the command exits 1.
 
 `admin status` reads the fleet view through `admin::fleet`, which parses the JSON
-shape and then checks its values through `admin::check_fleet`, and builds the
+shape and then checks its values through `admin::fleet::check_fleet`, and builds the
 admin's shape at `admin::team_state`. `admin syncs` resolves an operator to its clients through the
 same view, reads each client's log, and merges the rows newest first at
 `admin::syncs`, by the instant that each time names
-(`admin::instant`).
+(`admin::rules::instant`).
 
 Steps of `admin diagnose`:
 
-1. `main::admin_diagnose` runs the command with the operator, or with
+1. `commands::admin::admin_diagnose` runs the command with the operator, or with
    the client of `--client`, and with 20 lines of the run log unless `--limit` names another
    number.
 2. `admin::diagnose`
@@ -824,22 +826,23 @@ Steps of `admin diagnose`:
    that the server holds.
 3. `admin::diagnose`
    reads the diagnostics of each client. A `404` gets the hint of
-   `admin::with_route_hint`: a
+   `admin::diagnose::with_route_hint`: a
    server older than this route answers `404` too.
 4. The body parses into types that refuse a field or a word they do not know.
-   `admin::check_diagnostics`
+   `admin::diagnose::check_diagnostics`
    then checks that the answer is for the client that was asked for, and checks each time, each
    version, and each content hash.
 5. For a retired client alone, `admin::diagnose` reads what the server holds
-   about its removal, through `admin::removal_of`. A `404` there reads as no order:
-   a server older than this route answers `404` too.
-6. `admin::findings`
+   about its removal, through `admin::removal_view::removal_of`. A `404` there reads as no
+   order: a server older than this route answers `404` too.
+6. `admin::findings::findings`
    names each cause that the two sources show: a client too old for push, a missing hook, notes
    that broke a rule, notes that wait, entries in the outbox that are not notes, and an outbox
-   that never held a note. For a client with a removal order, `admin::removal_finding`
-   says where the removal stands, and it is the one finding after the retirement.
+   that never held a note. For a client with a removal order,
+   `admin::findings::removal_finding` says where the removal stands, and it is the one finding
+   after the retirement.
 7. `admin::diagnosis_lines`
-   builds the lines that `main::admin_diagnose` prints. With `--json`,
-   `main::admin_diagnose` prints the same values as JSON.
+   builds the lines that `commands::admin::admin_diagnose` prints. With `--json`,
+   `commands::admin::admin_diagnose` prints the same values as JSON.
 
 The command asks no client for anything. Each client sent its report with its own `sync`.
