@@ -178,6 +178,12 @@ The diagnostic report and run log hold no credentials either, enforced by
 `a_report_holds_no_credential_no_path_and_nothing_of_a_note`. HTTP 401 and 403
 responses produce messages naming only the credential environment variables.
 
+An error about the provisioning file holds no text of the file, because any line
+can be a part of a client secret that wrapped onto it. It names a line by its
+number and a value by its key, in the printed text and in the debug output. The
+same holds for a base URL and a route from the sealed store, the environment, or
+`--url`.
+
 ## Endpoint confidentiality
 
 Nothing in this repository, in the compiled binary, or in a published release

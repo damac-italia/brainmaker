@@ -14,6 +14,10 @@ use crate::files::{FileContext, FileError};
 use crate::url::{self, BaseUrlError};
 
 /// A provisioning file, or a set of settings, that this program cannot use.
+///
+/// No variant holds text of the file. Any line can be a part of the client
+/// secret that wrapped onto a line of its own, so an error names the line by
+/// its number, and a value by its key.
 #[derive(Debug, Error)]
 pub enum ProvisionError {
     #[error("the provisioning file has no {KEY_API_BASE} line")]
@@ -46,12 +50,12 @@ pub enum ProvisionError {
         missing: Vec<&'static str>,
     },
     /// The line has no `=`, so it assigns no value to a key.
-    #[error("line {line} is not KEY=VALUE: {text:?}")]
-    NotKeyValue { line: usize, text: String },
+    #[error("line {line} is not KEY=VALUE")]
+    NotKeyValue { line: usize },
     #[error("line {line} has an empty key")]
     EmptyKey { line: usize },
-    #[error("line {line} has the invalid key {key:?}")]
-    InvalidKey { line: usize, key: String },
+    #[error("line {line} has an invalid key: a key holds only ASCII letters, digits, '_', and '.'")]
+    InvalidKey { line: usize },
     #[error("the provisioning file holds no KEY=VALUE line")]
     Empty,
     #[error(transparent)]
@@ -341,10 +345,7 @@ pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
         let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
 
         let Some((key, value)) = line.split_once('=') else {
-            return Err(ProvisionError::NotKeyValue {
-                line: index + 1,
-                text: raw.to_string(),
-            });
+            return Err(ProvisionError::NotKeyValue { line: index + 1 });
         };
 
         let key = key.trim();
@@ -355,10 +356,7 @@ pub fn parse(text: &str) -> Result<Settings, ProvisionError> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         {
-            return Err(ProvisionError::InvalidKey {
-                line: index + 1,
-                key: key.to_string(),
-            });
+            return Err(ProvisionError::InvalidKey { line: index + 1 });
         }
 
         values.insert(key.to_string(), unquote(value.trim()).to_string());
@@ -470,6 +468,8 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
+    use crate::testutil::temp_dir;
 
     #[test]
     fn parses_a_plain_file() {
@@ -546,6 +546,60 @@ mod tests {
             !shown.contains("the-id") && !shown.contains("the-secret"),
             "the debug output shows a value"
         );
+    }
+
+    /// Fails when `shown` holds four characters in a row of `value`.
+    fn holds_no_part_of(value: &str, shown: &str) {
+        for part in value.as_bytes().windows(4) {
+            let part = std::str::from_utf8(part).unwrap();
+            assert!(!shown.contains(part), "{part:?} is in {shown}");
+        }
+    }
+
+    #[test]
+    fn an_error_for_a_wrapped_secret_names_the_line_and_holds_no_part_of_it() {
+        let dir = temp_dir("provision-wrapped");
+        let path = dir.join("given.env");
+        // The second half of a secret that an editor or a mail program moved
+        // to a line of its own: with no `=`, and as base64 with its padding.
+        for wrapped in ["kX7vQp2mZr9w", "kX7v+Qp2m/Zr9w==", "kX7v/Qp2mZr9w="] {
+            std::fs::write(
+                &path,
+                format!(
+                    "# issued\nBRAINMAKER_API_BASE=https://api.example.test/v1\n\
+                     SWETSI_CLIENT_SECRET=first-half\n{wrapped}\n"
+                ),
+            )
+            .unwrap();
+            let error = read(&path).unwrap_err();
+            let (text, debug) = (chain(&error), format!("{error:?}"));
+            assert!(text.contains("line 4 "), "got {text}");
+            assert!(debug.contains("line: 4 "), "got {debug}");
+            for shown in [&text, &debug] {
+                holds_no_part_of(wrapped, shown);
+                holds_no_part_of("first-half", shown);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_error_for_a_base_url_names_the_key_and_holds_no_part_of_the_value() {
+        // A secret pasted after the wrong key, and one inside a URL.
+        for key in [KEY_API_BASE, KEY_JWT_ENDPOINT] {
+            for value in ["kX7vQp2mZr9w", "http://kX7v:Qp2mZr9w@x9zq.example/v1"] {
+                let mut text = format!("{key}={value}\n");
+                if key != KEY_API_BASE {
+                    text.push_str("BRAINMAKER_API_BASE=https://api.example.test/v1\n");
+                }
+                let error = parse(&text).unwrap().validate().unwrap_err();
+                for shown in [chain(&error), format!("{error:?}")] {
+                    assert!(shown.contains(key), "got {shown}");
+                    holds_no_part_of("kX7vQp2mZr9w", &shown);
+                    holds_no_part_of("x9zq.example", &shown);
+                }
+            }
+        }
     }
 
     #[test]

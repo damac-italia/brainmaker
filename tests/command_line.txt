@@ -64,11 +64,11 @@ err error: brainmaker is not provisioned. Put the brainmaker.env file that your 
 
 == url without a scheme
 exit 1
-err error: BRAINMAKER_API_BASE must be a URL that starts with a scheme and names a host, got "nonsense"
+err error: BRAINMAKER_API_BASE must be a URL that starts with a scheme and names a host
 
 == url without tls
 exit 1
-err error: BRAINMAKER_API_BASE must use TLS, got "http://api.example.test". brainmaker sends a credential on every request, and a plain connection would send it in clear text. A plain connection is accepted only for localhost.
+err error: BRAINMAKER_API_BASE must use TLS. brainmaker sends a credential on every request, and a plain connection would send it in clear text. A plain connection is accepted only for localhost.
 
 == renamed key
 exit 1
@@ -92,15 +92,15 @@ err error: SWETSI_CLIENT_SECRET holds a character that brainmaker cannot send in
 
 == route that is a url
 exit 1
-err error: BRAINMAKER_WHOAMI_PATH must be a route under the base URL, not a whole URL, got "http://x/". Put the scheme and the host in BRAINMAKER_API_BASE.
+err error: BRAINMAKER_WHOAMI_PATH must be a route under the base URL, not a whole URL. Put the scheme and the host in BRAINMAKER_API_BASE.
 
 == route that leaves the base
 exit 1
-err error: BRAINMAKER_WHOAMI_PATH holds a ".." segment, which would leave the base URL, got "a/../b"
+err error: BRAINMAKER_WHOAMI_PATH holds a ".." segment, which would leave the base URL
 
 == route with a space
 exit 1
-err error: BRAINMAKER_WHOAMI_PATH holds a space or a character we cannot put in a URL, got "a b"
+err error: BRAINMAKER_WHOAMI_PATH holds a space or a character we cannot put in a URL
 
 == empty route
 exit 1
@@ -116,7 +116,7 @@ err error: BRAINMAKER_CONFIG names <dir>/missing.env, which is not a file
 
 == file with a bad line
 exit 1
-err error: cannot parse <dir>/given.env: line 2 is not KEY=VALUE: "nonsense"
+err error: cannot parse <dir>/given.env: line 2 is not KEY=VALUE
 
 == file with an empty key
 exit 1
@@ -124,7 +124,7 @@ err error: cannot parse <dir>/given.env: line 1 has an empty key
 
 == file with a bad key
 exit 1
-err error: cannot parse <dir>/given.env: line 1 has the invalid key "a b"
+err error: cannot parse <dir>/given.env: line 1 has an invalid key: a key holds only ASCII letters, digits, '_', and '.'
 
 == file without a line
 exit 1
@@ -144,7 +144,7 @@ err error: <dir>/given.env is 65537 bytes, larger than the limit of 65536 bytes
 
 == file with a bad route
 exit 1
-err error: <dir>/given.env is not a usable provisioning file: BRAINMAKER_OUTBOX_PATH holds a ".." segment, which would leave the base URL, got ".."
+err error: <dir>/given.env is not a usable provisioning file: BRAINMAKER_OUTBOX_PATH holds a ".." segment, which would leave the base URL
 
 == truncated store
 exit 1

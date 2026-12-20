@@ -4,7 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
-- Some error messages and some debug output could show a secret. They no longer do.
+- Some error messages and some debug output could show a secret. They no longer do. An error about the provisioning file now names the line number or the key, and prints no text of the file; the errors for a base URL and a route print no value either.
 - `sync` now refuses an archive entry that is larger than its declared size, and skips an entry that carries a drive letter inside its path.
 - `sync` and `self-update` now release the run lock as soon as they finish, so a child process that still holds a copy of the file does not keep the lock.
 - Raised `serde` to 1.0.230, `serde_json` to 1.0.157, `ureq` to 3.5.2, and `zip` to 9.10.0, and replaced `anyhow` with `thiserror` 2.0.21.

@@ -39,20 +39,21 @@ pub(super) const DEFAULT_ADMIN_OUTBOX_PATH: &str = "admin/outbox";
 /// Default route of the fleet view.
 pub(super) const DEFAULT_ADMIN_CLIENTS_PATH: &str = "admin/clients";
 
-/// A route that must not go into a URL.
+/// A route that must not go into a URL. No variant holds the value, because it
+/// can come from the provisioning file.
 #[derive(Debug, Error)]
 pub enum RouteError {
     #[error("{key} is empty")]
     Empty { key: &'static str },
     #[error(
-        "{key} must be a route under the base URL, not a whole URL, got {value:?}. \
+        "{key} must be a route under the base URL, not a whole URL. \
          Put the scheme and the host in {API_BASE_ENV}."
     )]
-    WholeUrl { key: &'static str, value: String },
-    #[error("{key} holds a \"..\" segment, which would leave the base URL, got {value:?}")]
-    Parent { key: &'static str, value: String },
-    #[error("{key} holds a space or a character we cannot put in a URL, got {value:?}")]
-    Unsendable { key: &'static str, value: String },
+    WholeUrl { key: &'static str },
+    #[error("{key} holds a \"..\" segment, which would leave the base URL")]
+    Parent { key: &'static str },
+    #[error("{key} holds a space or a character we cannot put in a URL")]
+    Unsendable { key: &'static str },
 }
 
 /// The ten routes this client asks for, each relative to a base URL.
@@ -126,28 +127,18 @@ impl Routes {
 /// another host, and a `..` segment would climb out of the base path.
 fn check_route(key: &'static str, value: &str) -> Result<String, RouteError> {
     let route = value.trim().trim_start_matches('/');
-    let given = || value.to_string();
 
     if route.is_empty() {
         return Err(RouteError::Empty { key });
     }
     if value.contains("://") {
-        return Err(RouteError::WholeUrl {
-            key,
-            value: given(),
-        });
+        return Err(RouteError::WholeUrl { key });
     }
     if route.split('/').any(|segment| segment == "..") {
-        return Err(RouteError::Parent {
-            key,
-            value: given(),
-        });
+        return Err(RouteError::Parent { key });
     }
     if !route.chars().all(|c| matches!(c, '!'..='~')) {
-        return Err(RouteError::Unsendable {
-            key,
-            value: given(),
-        });
+        return Err(RouteError::Unsendable { key });
     }
 
     Ok(route.to_string())
@@ -173,6 +164,20 @@ mod tests {
         assert!(check_route("KEY", "content/two words").is_err());
         assert!(check_route("KEY", "").is_err());
         assert!(check_route("KEY", "   ").is_err());
+    }
+
+    #[test]
+    fn an_error_for_a_route_names_the_key_and_holds_no_part_of_the_value() {
+        for value in ["https://kX7v/Qp2m", "kX7v/../Qp2m", "kX7v Qp2m"] {
+            let error = check_route("KEY", value).unwrap_err();
+            for shown in [error.to_string(), format!("{error:?}")] {
+                assert!(shown.contains("KEY"), "got {shown}");
+                assert!(
+                    !shown.contains("kX7v") && !shown.contains("Qp2m"),
+                    "got {shown}"
+                );
+            }
+        }
     }
 
     #[test]

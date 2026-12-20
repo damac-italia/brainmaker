@@ -10,17 +10,18 @@
 
 use thiserror::Error;
 
-/// A base URL that must not carry a credential.
+/// A base URL that must not carry a credential. No variant holds the value,
+/// because it can come from the provisioning file.
 #[derive(Debug, Error)]
 pub enum BaseUrlError {
-    #[error("{key} must be a URL that starts with a scheme and names a host, got {value:?}")]
-    NotAUrl { key: &'static str, value: String },
+    #[error("{key} must be a URL that starts with a scheme and names a host")]
+    NotAUrl { key: &'static str },
     #[error(
-        "{key} must use TLS, got {value:?}. brainmaker sends a credential on \
+        "{key} must use TLS. brainmaker sends a credential on \
          every request, and a plain connection would send it in clear text. A plain \
          connection is accepted only for localhost."
     )]
-    NoTls { key: &'static str, value: String },
+    NoTls { key: &'static str },
 }
 
 /// The scheme, the host, and the port of a URL, in lower case.
@@ -120,17 +121,11 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(&str, u16)> {
 /// the credential then never reaches the network.
 pub fn check_base_url(key: &'static str, value: &str) -> Result<(), BaseUrlError> {
     let Some(origin) = parse(value) else {
-        return Err(BaseUrlError::NotAUrl {
-            key,
-            value: value.to_string(),
-        });
+        return Err(BaseUrlError::NotAUrl { key });
     };
 
     if origin.scheme == "http" && !origin.is_loopback() {
-        return Err(BaseUrlError::NoTls {
-            key,
-            value: value.to_string(),
-        });
+        return Err(BaseUrlError::NoTls { key });
     }
 
     Ok(())
