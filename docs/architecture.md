@@ -72,7 +72,7 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `diagnostics::state` | The state of this machine, read from its files alone, and the places outside the root where `link` writes. |
 | `link::bridge` | What the bridge to the content directory currently looks like: the hook, the marked block, and the skill links. |
 | `link::briefing` | The marked block in the user's `CLAUDE.md`: writes and removes that block, and refuses a damaged one. |
-| `link::context` | The session context that the hook prints at every session start: the header, the outbox section with the format of a note and the rejected notes, and the content files, each capped. |
+| `link::context` | The session context that the hook prints at every session start: the header, the outbox section with the format of a note and the rejected notes, and the content files, which share the room left under one limit. |
 | `link::files` | Reads and atomic writes of the files that this module manages: a write keeps the mode of the file and follows a symbolic link at its path. |
 | `link::program` | The copy of this binary under the root, and the shell command that names it: the hook and the scheduled agent run that copy. |
 | `link::settings` | The `SessionStart` hook in the user's `settings.json`: adds the hook, finds its entries, and removes it again. |

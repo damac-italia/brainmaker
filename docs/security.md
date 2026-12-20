@@ -569,6 +569,11 @@ decompression. The constants are defined in the `config`, `provision`,
 `remote`, `diagnostics::report`, `diagnostics::run_log`, `admin`, and
 `admin::pull_outbox` modules.
 
+The session context is an output, kept within 10,000 bytes because Claude
+Code moves a longer one to a file; it is shortened at a line end with a
+notice, and its constant is in `link::context`. See
+[brainmaker(1)](man/brainmaker.md#session-context-output) for the rules.
+
 ## Dependency policy
 
 | Crate | Requirement | Features | Role |

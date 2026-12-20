@@ -295,12 +295,17 @@ other credential gets the list above, one with both scopes included, and so does
 a run with no credential. When the issuer gives no clear answer, `link` stops
 and changes nothing.
 
-`session-context` prints the JSON that the hook returns: the header, the
-outbox section with the format of a note, the operator name, the outbox path,
-and any rejected notes, then the shared briefing and the working notes, each
-file capped so one growing file cannot crowd out the rest. The outbox section
-comes before the files because a cut takes the end of the text. It reads
-local files only. It is registered by `link` and is not meant to be run by hand.
+`session-context` prints the JSON that the hook returns. The whole text stays
+within the 10,000 characters that Claude Code takes from a hook, so Claude
+Code puts the whole text in front of Claude, not only a preview. The header
+and the outbox section come first, and the content files share the room left
+in order: the briefing, then the working notes. A briefing of about 6,000
+bytes or less fits beside the outbox section, even with rejected notes, and
+reaches Claude with no extra read; a file that does not fit is cut at a line
+end and its notice says where to read on. It reads local files only. It is
+registered by `link` and is not meant to be run by hand. See
+[brainmaker(1)](man/brainmaker.md#session-context-output) for the order of the
+files, the limit, and the exception for a long installation path.
 
 #### Cowork
 

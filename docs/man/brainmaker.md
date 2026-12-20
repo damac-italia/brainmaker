@@ -113,18 +113,20 @@ Before it writes anything, `link` asks the issuer for an `outbox:read` token and
 }
 ```
 
-The context opens with a header that names the content directory, then `The outbox` section, then these files from the content directory, in this order. The outbox section stands before the files because a cut takes the end of the text, so a large briefing cannot remove it. Each file is capped on its own so that one growing file cannot crowd out the rest. A missing or empty file is skipped, and a cut is announced in the text with the path to read for the rest. The full context is also capped at 64 KiB with the same kind of cut notice.
+Claude Code caps the `additionalContext` string of a hook at 10,000 characters ([hooks documentation](https://code.claude.com/docs/en/hooks.md), section "JSON output"), saves a longer one to a file, and gives the model only the path and a preview of at most 2,000 characters. `session-context` therefore keeps the whole string, notices included, within 10,000 bytes; a count in bytes is never below a count in characters.
 
-| File | Cap |
-|---|---|
-| `CLAUDE.md` | 24 KiB |
-| `wiki/hot.md` | 8 KiB |
-| `agent-memory/OPEN-THREADS.md` | 8 KiB |
-| `agent-memory/PREFERENCES.md` | 8 KiB |
+The context opens with a header that names the content directory, then `The outbox` section, then these files from the content directory, in this order. Except in the long-path case below, the header and `The outbox` section stand in full before the files. The files share the room that is left, in order, so the briefing goes first, and no file has a cap of its own. A missing or empty file is skipped. A file that does not fit is cut at a line end, and a notice gives the line numbers and the full path and tells Claude to read the rest before any other work. A file with no room for one line becomes one line with its full path and the same instruction. The context therefore names every file that is there and is not empty.
 
-`The outbox` section comes from local files only. It gives the operator name in `operator`, or says that the server named none; the path of the outbox, where Claude writes the end-of-session note; the count of notes that wait; and the count of notes that were rejected. It always holds the format of a note: its name, its frontmatter, the four words that `kind` takes (`fact`, `decision`, `anomaly`, and `question`), `domain`, and an example.
+1. `CLAUDE.md`
+2. `wiki/hot.md`
+3. `agent-memory/OPEN-THREADS.md`
+4. `agent-memory/PREFERENCES.md`
 
-When `outbox/rejected/` holds notes, the section opens with a part that counts them, names at most 5, newest first by modification time, each with the rule it breaks, and counts the others. It tells Claude to tell the operator first, write a corrected copy into `outbox/` under a valid name that no file there has, and only then remove the rejected note and its `.reason.txt`. Claude asks the operator before it removes an empty note, and does not open or copy a symbolic link. With no rejected note, the part is absent.
+When the path of the installation is so long, roughly 1,000 bytes or more, that the full paths of the files do not fit, a notice replaces the files. It tells Claude to tell the operator and names the files by their path in the content directory. The notice stands in each case; the outbox section goes as a whole when all three do not fit, and the header goes when the two that are left do not fit.
+
+`The outbox` section comes from local files only. It opens with the path of the outbox, stated once, where Claude writes the end-of-session note, and gives the operator name in `operator`, or says that the server named none. It gives the count of notes that wait and the count of notes that were rejected. It always holds the format of a note: its name, its frontmatter, the four words that `kind` takes (`fact`, `decision`, `anomaly`, and `question`), `domain`, and an example.
+
+When the `rejected` directory of the outbox holds notes, a part before the format of a note counts them, names at most 5, newest first by modification time, each with the rule it breaks, and counts the others. It tells Claude to tell the operator first, write a corrected copy into the outbox under a valid name that no file there has, and only then remove the rejected note and its `.reason.txt`. Claude asks the operator before it removes an empty note, and does not open or copy a symbolic link. With no rejected note, the part is absent.
 
 The rule comes from a new check of the note, not from its `.reason.txt`. No text of a reason file or of a note enters the context, and a missing or damaged reason file changes nothing. The context shows a note's name only when the name is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`; any other name is only counted. A note that passes every check on this machine is described as one that the server probably refused.
 
