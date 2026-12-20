@@ -1139,12 +1139,12 @@ The three credential keys are supplied together or not at all. An empty value co
 `SWETSI_CLIENT_SECRET=` is the same as an absent line. None of the three means `brainmaker` sends
 no `Authorization` header.
 
-## `scripts/make-manifest.sh`
+## `tools/make-manifest`
 
 Writes the unsigned software manifest for a directory of built binaries.
 
 ```bash
-scripts/make-manifest.sh <dist-dir> <version>
+tools/make-manifest <dist-dir> <version>
 ```
 
 | Argument | Required |
@@ -1152,14 +1152,31 @@ scripts/make-manifest.sh <dist-dir> <version>
 | `<dist-dir>` | yes |
 | `<version>` | yes |
 
-The script takes no URL, and the manifest it writes holds none.
+The command takes no URL, and the manifest it writes holds none.
 
-The script reads every file named `brainmaker-<version>-<platform-key>[.exe]` in `<dist-dir>`,
+The command reads every file named `brainmaker-<version>-<platform-key>[.exe]` in `<dist-dir>`,
 computes each SHA-256, and writes `<dist-dir>/manifest.json`. It exits 2 on a wrong argument count,
 and exits 1 when the directory is absent, when the version fails the `[A-Za-z0-9.+-]{1,64}` check,
 or when no matching file is present.
 
 Its output is unsigned, and `brainmaker` refuses an unsigned manifest. Sign it with the tool below.
+
+## `tools/release-notes`
+
+Prints the section of a version from `CHANGELOG.md`, without its heading. The release workflow uses
+the text as the notes of the GitHub release.
+
+```bash
+tools/release-notes <version>
+```
+
+| Argument | Required |
+|---|---|
+| `<version>` | yes |
+
+It exits 2 on a wrong argument count. It exits 1 when the version fails the `[A-Za-z0-9.+-]{1,64}`
+check, when `CHANGELOG.md` is absent, and when the file holds no section for the version, an empty
+one, or two of them.
 
 ## `brainmaker-sign`
 

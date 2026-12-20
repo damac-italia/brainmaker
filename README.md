@@ -1,7 +1,7 @@
 <h1 align="center">brainmaker</h1>
 <p align="center">Keeps <code>~/.brainmaker/content</code> in step with the content API.</p>
 <p align="center">
-  <img alt="Rust 1.89" src="https://img.shields.io/badge/Rust-1.89-000000?style=for-the-badge&logo=rust&logoColor=white">
+  <img alt="Rust 1.96" src="https://img.shields.io/badge/Rust-1.96-000000?style=for-the-badge&logo=rust&logoColor=white">
 </p>
 <p align="center">
   <img alt="license: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg">
@@ -32,7 +32,8 @@ nothing else. The server carries the order and cannot write one.
 ## Quick start
 
 `brainmaker` needs a provisioning file before it can reach a server. Your administrator issues it.
-The build needs Rust 1.89 or later, which `Cargo.toml` declares as `rust-version`.
+The build needs Rust 1.96 or later, which `Cargo.toml` declares as `rust-version`. The file
+`rust-toolchain.toml` pins the compiler to 1.96.1.
 
 ```bash
 cargo install --path .
@@ -677,8 +678,14 @@ builds on its own native runner, so nothing is cross-compiled.
 | `linux-arm64` | `ubuntu-22.04-arm` | `aarch64-unknown-linux-musl` | static |
 | `windows-x86_64` | `windows-2022` | `x86_64-pc-windows-msvc` | dynamic, system libraries |
 
-The build job and the manifest job set up the stable toolchain with the same pinned action that the
-`test` workflow uses, so a release is built by the compiler that tested it.
+Every job uses the toolchain that `rust-toolchain.toml` pins, so a release is built by the compiler
+that tested it.
+
+The compiler is pinned to 1.96.1 in `rust-toolchain.toml`; `rust-version` is 1.96. Every
+requirement in `Cargo.toml` is an exact `=` pin with the default features off. `arch.toml` and
+`arch.lock` name the version of the engineering standard `arch`, and `arch sync` writes
+`.editorconfig`, `.shellcheckrc`, `clippy.toml`, and `rustfmt.toml`. Do not edit those four files
+by hand. The lint tables in `Cargo.toml` are `clippy::all` and `clippy::pedantic`.
 
 The workflow signs each macOS build with an ad-hoc signature (`codesign -s -`). Without it, a
 binary that arrives over the network does not start on Apple Silicon. Every build job then runs its
@@ -779,10 +786,13 @@ nothing about where the API is served.
 
 ### Release steps
 
-1. Raise `version` in `Cargo.toml` and commit `Cargo.lock`. The workflow runs
-   `cargo build --release --locked`, which needs a committed lock file.
-2. Push a matching tag: `git tag v0.2.0 && git push origin v0.2.0`. The manifest job fails if the
-   tag and `Cargo.toml` disagree.
+1. On Forgejo, raise `version` in `Cargo.toml` and `Cargo.lock`, and change `## Unreleased` in
+   `CHANGELOG.md` to `## <version> (<date>)` with the notes of that release. Merge the change
+   through a pull request.
+2. The maintainer tags that commit and pushes `master` and the tag to GitHub, here with a remote
+   named `github`: `git tag v0.2.0 && git push github master v0.2.0`. Nothing else is ever pushed
+   there. The `preflight` job stops the release when the tag does not name the
+   version in `Cargo.toml`, or when `CHANGELOG.md` holds no section for that version.
 3. Download the release assets.
 4. Upload the five binaries to the software binary route, named exactly as the release names them.
    The client asks for `BRAINMAKER_SOFTWARE_BINARY_PATH` with `{version}`, `{platform}`, and `{ext}`
@@ -794,12 +804,12 @@ Serve `manifest.signed.json` byte for byte. The signature covers the exact bytes
 reformats the JSON breaks every client. `manifest.json` is the unsigned copy, kept for reading; do
 not publish it.
 
-The workflow creates the GitHub release with `--generate-notes`, so GitHub writes the notes from
-the titles of the pull requests merged since the previous tag. Keep endpoints out of those titles.
+The `manifest` job creates the GitHub release, whose notes are the section of that version from
+`CHANGELOG.md`. The notes are public, so keep endpoints out of that file.
 
-`workflow_dispatch` runs the same build without creating a release. Such a run signs nothing: only a
-run for a `v*` tag checks that the signing key is set, signs the manifest, and verifies the signed
-manifest.
+`workflow_dispatch` runs the same jobs as a rehearsal. Such a run signs and publishes nothing,
+whatever ref it starts from. Only the push of a `v*` tag starts a run that checks that the signing
+key is set, signs the manifest, verifies it, and creates the release.
 
 ### Build locally
 
@@ -818,10 +828,10 @@ Name each binary `brainmaker-<version>-<platform-key>[.exe]`, put them in one di
 the manifest:
 
 ```bash
-scripts/make-manifest.sh dist 0.2.0
+tools/make-manifest dist 0.2.0
 ```
 
-The script computes each SHA-256 and writes `dist/manifest.json`. It takes no URL, and the manifest
+The command computes each SHA-256 and writes `dist/manifest.json`. It takes no URL, and the manifest
 holds none: each client derives the download address from the base URL and
 `BRAINMAKER_SOFTWARE_BINARY_PATH` in its own provisioning file.
 
@@ -851,21 +861,23 @@ against glibc, so it will not run on an older distribution.
 
 ## Continuous integration
 
-| Workflow | Trigger | What it runs |
-|---|---|---|
-| `test` | push and pull request on `master` | On three systems, `ubuntu-24.04-arm`, `macos-15`, and `windows-2022`: `cargo fmt --all --check` (on the Linux runner alone), then `cargo clippy --workspace --all-targets --locked --features sign -- -D warnings`, then `cargo test --workspace --all-targets --locked --features sign`. |
-| `dependency-review` | pull request on `master` | Blocks a pull request that introduces a dependency with a high-severity advisory |
-| `release` | a tag matching `v*`, or by hand | Builds the five platforms, writes and signs the manifest, and creates the GitHub release |
+Development happens on Forgejo. `.forgejo/workflows/ci.yml` runs `tools/check` on Linux, only when
+a person starts it, and it holds no secret.
 
-`--features sign` appears in both the clippy and the test commands so that `tools/sign.rs` is
-covered too. A plain `cargo build` skips that binary, and the release depends on it, so a break in
-it must fail here rather than at a release.
+GitHub builds releases and does nothing else. `.github/workflows/release.yml` starts on a tag
+`v*`, or by hand as a rehearsal that publishes nothing. Its jobs run in this order:
 
-`dependency-review` needs the repository's dependency graph enabled. Without it the step fails with
-`Dependency review is not supported on this repository`.
+1. `preflight`: on a tag, the tag must name the version in `Cargo.toml`, and `CHANGELOG.md` must
+   hold a section for it. Else the release stops.
+2. `test`: clippy and the tests, both with `--features sign`, on Linux arm64 (`ubuntu-24.04-arm`),
+   macOS arm64 (`macos-15`), and Windows (`windows-2022`). It holds no secret. This is the only
+   place that compiles and tests the code for macOS and Windows.
+3. `build`: the five platform binaries, only after `preflight` and `test` passed.
+4. `manifest`: the manifest, its signature, the check of the signature, and the GitHub release,
+   whose notes are the section from `CHANGELOG.md`.
 
-Dependabot raises weekly Cargo and GitHub Actions updates, and groups the `serde` crates so the
-pair resolves in one review.
+Every job uses the toolchain of `rust-toolchain.toml`. `--features sign` covers
+`src/bin/brainmaker-sign.rs`, which a plain `cargo build` skips.
 
 ## Project structure
 
@@ -874,11 +886,14 @@ pair resolves in one review.
 
 ```text
 src/                     the crate, one module per concern
-tools/                   sign.rs, the signing tool; builds only under the sign feature
-scripts/                 make-manifest.sh, which writes the software manifest; check.sh, which runs the CI checks
-.github/workflows/       release.yml, plus the test and dependency-review checks
+src/bin/                 brainmaker-sign.rs, the signing tool; builds only under the sign feature
+tools/                   POSIX sh entry points: check, test, fmt, check-docs, make-manifest, release-notes, arch
+tests/                   integration tests for the scripts
+.forgejo/workflows/      ci.yml, which runs tools/check on Linux when a person starts it
+.github/workflows/       release.yml, which builds and publishes a release
 build.rs                 declares the BRAINMAKER_CONFIG_KEY rebuild dependency
 docs/                    architecture, flow, API, and security documents
+CHANGELOG.md             the release notes, one section per version
 ```
 </details>
 
@@ -887,14 +902,24 @@ Module roles are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Contributing
 
 ```bash
-scripts/check.sh
+tools/check
 ```
 
-The script runs `cargo fmt`, `cargo clippy`, and `cargo test` with the arguments that the `test`
-workflow uses. The unit tests are in `#[cfg(test)]` modules beside the code that they cover. The
-clippy command and the test command both have `--features sign`, so that the signing tool is covered
-too. A plain `cargo build` skips that tool. The workflow fails on an unformatted file and on a
-clippy warning. [AGENTS.md](AGENTS.md) holds the rules of the repository.
+`tools/check` is the one gate. It checks the toolchain pin, the shell scripts with `sh -n` and
+`shellcheck`, the format with `tools/fmt --check`, clippy with `--features sign` and warnings
+denied, the `arch` check, and the tests through `tools/test`. It needs `cargo` with Rust 1.96.1,
+`shellcheck`, `shfmt`, and the `arch` program (from `ARCH_BIN`, from `PATH`, or built from a
+checkout in `/opt/arch` or `../arch`). Until the documents follow arch, the findings of `arch check`
+are printed and do not fail the gate.
+
+`tools/test [filter]` runs all tests with `--features sign`, or only those whose name contains the
+filter. `tools/fmt [--check]` formats the Rust code and the shell scripts, or checks them.
+`tools/check-docs` runs `arch check-docs` alone.
+
+The unit tests are in `#[cfg(test)]` modules beside the code that they cover. An integration test
+for a script is in `tests/`, as `tests/release_notes.rs` is. `--features sign` covers
+`src/bin/brainmaker-sign.rs`, which a plain `cargo build` skips. [AGENTS.md](AGENTS.md) holds the
+rules of the repository.
 
 A local `cargo build` uses the development key, so a locally built binary cannot open a store
 written by a release build, and the reverse also holds. That is the key binding working. Reimport

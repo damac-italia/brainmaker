@@ -8,16 +8,23 @@ before you change anything.
 `brainmaker` is one Rust binary. It keeps `~/.brainmaker/content` in step with a content API. It
 replaces itself with a signed newer build. It links the content into `~/.claude`.
 
-A second binary, `brainmaker-sign`, is in `tools/sign.rs`. It builds only with `--features sign`.
-It never ships to a client.
+A second binary, `brainmaker-sign`, is in `src/bin/brainmaker-sign.rs`. It builds only with
+`--features sign`. It never ships to a client.
 
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the modules and the decisions behind them.
 [`docs/SECURITY.md`](docs/SECURITY.md) describes the trust model.
 
 ## Check your work
 
-Run `scripts/check.sh`. It runs the three commands of the `test` workflow, with the same arguments.
-A plain `cargo test` skips `tools/sign.rs`. The script does not skip it.
+Run `tools/check`. It is the one gate: the toolchain pin, the shell checks, `tools/fmt --check`,
+clippy with `--features sign` and warnings denied, `arch check`, and `tools/test`. It needs
+`cargo` with Rust 1.96.1, `shellcheck`, `shfmt`, and the `arch` program. Until the documents
+follow arch, the findings of `arch check` are printed and do not fail the gate. A plain
+`cargo test` skips `src/bin/brainmaker-sign.rs`; `tools/check` does not skip it.
+
+Every build goes into `target/` of the checkout. Set no other target folder in a script, in a
+`.cargo/config.toml`, or in a document. The one exception is the compiled `arch` program, which
+`tools/arch` keeps in the user's cache folder. Keep `target/` small, because it can be in RAM.
 
 ## Files that you must never open, print, or commit
 
@@ -62,12 +69,17 @@ A plain `cargo test` skips `tools/sign.rs`. The script does not skip it.
 - The release profile sets `panic = "abort"`. Code that handles a value from the network must not
   be able to panic.
 - The code has no `#[allow(...)]` attribute. Do not add one.
+- `arch.toml` and `arch.lock` name the version of the engineering standard `arch`. `arch sync`
+  writes `.editorconfig`, `.shellcheckrc`, `clippy.toml`, and `rustfmt.toml`. Do not edit those
+  four files by hand.
 - A new dependency needs a review. See "Dependency policy" in
   [`docs/SECURITY.md`](docs/SECURITY.md). Commit `Cargo.lock` with the new dependency.
+- Every requirement in `Cargo.toml` is an exact `=` pin with the default features off.
 
 ## Rules of the tests
 
-- Put the tests in a `#[cfg(test)] mod tests` block in the file that they cover.
+- Put every test in a `#[cfg(test)] mod tests` block in the file that it covers. A test of a script
+  is an integration test in `tests/`, as `tests/release_notes.rs` is.
 - Write a test name as a sentence in snake_case.
 - A test uses no network host other than the loopback address, no real home directory, and no fixed
   path for a file that it reads or writes. A test that needs a directory makes its own directory
@@ -78,9 +90,10 @@ A plain `cargo test` skips `tools/sign.rs`. The script does not skip it.
 The release builds macOS, Linux, and Windows. Code under `#[cfg(target_os = ...)]` or
 `#[cfg(windows)]` does not compile on the other systems, so a local run does not check it.
 
-The `test` workflow runs on Linux, macOS, and Windows. A failed test on any of the three systems
-blocks a merge. A path in a test must suit each system: build it with `Path::join`, and do not
-write `/` as a separator.
+The `test` job of `.github/workflows/release.yml` runs on Linux, macOS, and Windows. It is the
+only place that compiles and tests the code for macOS and Windows, and a failed test there stops a
+release, not a merge. A path in a test must suit each system: build it with `Path::join`, and do
+not write `/` as a separator.
 
 ## Tests that need a server
 
@@ -126,5 +139,7 @@ chore(release): raise the version to 0.1.6
  - Set the crate version to 0.1.6 in Cargo.toml and Cargo.lock
 ```
 
-A release is a version change in `Cargo.toml` and `Cargo.lock`, then a tag `v<version>`. See
-"Release steps" in [`README.md`](README.md). Never push a tag without an instruction to do so.
+A release is a version change in `Cargo.toml` and `Cargo.lock`, and a section for that version in
+`CHANGELOG.md`, made on Forgejo through a pull request. The maintainer then tags that commit
+`v<version>`, and pushes `master` and the tag to GitHub. See "Release steps" in
+[`README.md`](README.md). Never push a tag without an instruction to do so.
