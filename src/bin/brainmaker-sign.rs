@@ -539,7 +539,7 @@ fn decode_hex(text: &str) -> Result<Vec<u8>> {
 // The client's own rules, compiled into the tests alone, so that the tests
 // below can compare the signer against them.
 #[cfg(test)]
-#[path = "../src/version.rs"]
+#[path = "../version.rs"]
 mod client_version;
 
 #[cfg(test)]
@@ -633,7 +633,7 @@ mod tests {
 
     #[test]
     fn the_limits_are_the_client_limits() {
-        let config = include_str!("../src/config.rs");
+        let config = include_str!("../config.rs");
         assert!(
             config.contains("pub const HASH_LEN: usize = 8;"),
             "src/config.rs changed HASH_LEN, so change HASH_LEN in the signer"

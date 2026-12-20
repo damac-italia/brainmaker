@@ -25,7 +25,7 @@ path = "src/main.rs"
 #   cargo run --features sign --bin brainmaker-sign -- --help
 [[bin]]
 name = "brainmaker-sign"
-path = "tools/sign.rs"
+path = "src/bin/brainmaker-sign.rs"
 required-features = ["sign"]
 
 [features]
