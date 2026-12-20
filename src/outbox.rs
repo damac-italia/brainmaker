@@ -127,7 +127,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use crate::testutil::temp_dir;
 
     #[cfg(unix)]
