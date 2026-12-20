@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use ureq::config::RedirectAuthHeaders;
 
 use crate::auth;
 use crate::cause::{self, Cause};
@@ -24,6 +25,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TEXT_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const USER_AGENT: &str = concat!("brainmaker/", env!("CARGO_PKG_VERSION"));
+
+/// How many redirects one request follows before it fails.
+const MAX_REDIRECTS: u32 = 10;
 
 /// Largest error body this client reads before it gives up on a message.
 const MAX_ERROR_BODY: u64 = 4 * 1024;
@@ -311,12 +315,11 @@ pub fn download(config: &Config, url: &str, dest: &Path, limit: u64) -> Result<u
     let file = File::create(dest).with_context(|| format!("cannot create {}", dest.display()))?;
     let mut writer = BufWriter::new(file);
 
-    // The library stops the read one byte past `limit`, and it reports that as
-    // an error. It fails the first read after its own limit is used up, even
-    // when the body ends there, so the limit given to it is `limit + 1`. A body
-    // of exactly `limit` bytes then succeeds, and a longer body fails. The code
-    // below turns that failure into a message about size.
-    let mut reader = response.body_mut().with_config().limit(limit + 1).reader();
+    // The library accepts a body of exactly `limit` bytes, and it reports a
+    // longer one as an error. It counts the bytes after it expands a
+    // compressed body. The code below turns that error into a message about
+    // size.
+    let mut reader = response.body_mut().with_config().limit(limit).reader();
 
     let written = match io::copy(&mut reader, &mut writer) {
         Ok(written) => written,
@@ -487,6 +490,11 @@ pub fn build_agent(total_timeout: Duration) -> ureq::Agent {
         // the only place the server says why. See `check_status`, and see
         // `auth::request_token`, which reads the same agent's failures.
         .http_status_as_error(false)
+        // Every request carries a credential, so a redirect never does. This
+        // and the number of redirects are the library's defaults. They are
+        // stated here so that a new version cannot change them.
+        .redirect_auth_headers(RedirectAuthHeaders::Never)
+        .max_redirects(MAX_REDIRECTS)
         .build();
     ureq::Agent::new_with_config(config)
 }
@@ -984,6 +992,90 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains("is empty"), "got {text}");
         assert!(!dest.exists(), "the empty body stayed in the file");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_compressed_download_is_measured_after_it_is_expanded() {
+        // 1000 bytes of `x`, compressed with gzip to 29 bytes.
+        const COMPRESSED: [u8; 29] = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 168, 24, 5, 163, 96, 20, 12, 119, 0, 0, 230,
+            201, 65, 59, 232, 3, 0, 0,
+        ];
+        let server = Server::start(vec![
+            Route::get("/f", COMPRESSED).header("Content-Encoding", "gzip"),
+        ]);
+        let dir = temp_dir("remote-download-gzip");
+        let config = Config::for_test(&dir, &server.base());
+        let url = format!("{}/f", server.base());
+        let dest = dir.join("f.bin");
+
+        let error = download(&config, &url, &dest, 999).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("is larger than the limit of 999 bytes"),
+            "got {text}"
+        );
+        assert!(!dest.exists(), "the oversized body stayed in the file");
+
+        assert_eq!(download(&config, &url, &dest, 1000).unwrap(), 1000);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_is_followed_without_the_token() {
+        // The first target is on the same host, and the second on another port.
+        let elsewhere = Server::start(vec![Route::get("/elsewhere", "moved away")]);
+        let server = Server::start(vec![
+            Route::token("sync", r#"{"access_token":"s"}"#),
+            Route::get("/near", "")
+                .status(302)
+                .header("Location", "/here"),
+            Route::get("/here", "moved"),
+            Route::get("/far", "")
+                .status(302)
+                .header("Location", &format!("{}/elsewhere", elsewhere.base())),
+        ]);
+        let dir = temp_dir("remote-redirect");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let near = fetch_text(&config, &format!("{}/near", server.base()), 100).unwrap();
+        let far = fetch_text(&config, &format!("{}/far", server.base()), 100).unwrap();
+
+        assert_eq!((near.as_str(), far.as_str()), ("moved", "moved away"));
+        let sent: Vec<(String, String)> = server
+            .requests()
+            .into_iter()
+            .chain(elsewhere.requests())
+            .filter(|(method, ..)| method == "GET")
+            .map(|(_, path, authorization)| (path, authorization))
+            .collect();
+        let expected = [
+            ("/near", "Bearer s"),
+            ("/here", ""),
+            ("/far", "Bearer s"),
+            ("/elsewhere", ""),
+        ]
+        .map(|(path, authorization)| (path.to_string(), authorization.to_string()));
+        assert_eq!(sent, expected);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_that_never_ends_fails() {
+        let server = Server::start(vec![
+            Route::get("/loop", "")
+                .status(302)
+                .header("Location", "/loop"),
+        ]);
+        let dir = temp_dir("remote-redirect-loop");
+        let config = Config::for_test(&dir, &server.base());
+
+        assert!(fetch_text(&config, &format!("{}/loop", server.base()), 100).is_err());
+        assert_eq!(server.requests().len(), 11, "one request and 10 redirects");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
