@@ -64,7 +64,8 @@ Steps:
    place.
 4. `config::read_settings` seals the parsed settings, and writes
    `confidential/config.enc` with mode `0600` inside a `0700` directory.
-5. `config::read_settings` logs a warning when the system gives no machine identifier,
+5. `config::read_settings` logs a warning for each line of the file whose key this version
+   does not know, by its number alone. It logs another when the system gives no machine identifier,
    because the store is then bound to the home directory path or to nothing.
 6. `config::read_settings` removes the plain file. A failed removal logs a warning and
    the run continues, because the settings are already stored.
