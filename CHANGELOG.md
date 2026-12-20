@@ -2,9 +2,11 @@
 
 All notable changes to `brainmaker` are recorded here.
 
-## Unreleased
+## 0.1.11 (2026-12-20)
 
-- The import of a provisioning file now warns about each line whose key this version does not know, by its line number alone, because such a line can be the rest of a client secret that wrapped.
+- At the start of a session, `session-context` now tells Claude about rejected notes in the outbox: tell the operator first, then correct each note. It names at most five, each with the rule it breaks, and also says how to write a valid note.
+- The import of a provisioning file now warns about each line whose key this version does not know. The warning names the file and the line number alone, because such a line can be the rest of a client secret that wrapped.
+- The session context now stays within 10,000 bytes. Claude Code shows the model only a short preview of a longer one, which lost the briefing and the outbox section. The outbox section now comes before the content files, and a file that does not fit is cut at a line end and says where to read on.
 - Some error messages and some debug output could show a secret. They no longer do. An error about the provisioning file now names the line number or the key, and prints no text of the file; the errors for a base URL and a route print no value either.
 - `sync` now refuses an archive entry that is larger than its declared size, and skips an entry that carries a drive letter inside its path.
 - `sync` and `self-update` now release the run lock as soon as they finish, so a child process that still holds a copy of the file does not keep the lock.
@@ -12,7 +14,6 @@ All notable changes to `brainmaker` are recorded here.
 - Every dependency requirement is pinned to an exact version, with default features off and only the used features named, and `rust-toolchain.toml` pins Rust 1.96.1. `tools/check` is the one gate: it checks the shell scripts, formatting, clippy with `-D warnings`, the arch rules, and the tests.
 - GitHub now holds only the release workflow, which tests the code on all three systems, builds the release, and signs and publishes it only for a tag. The release notes come from this file, through `tools/release-notes`.
 - The documentation is new in structure: a guide for operators and administrators, a release guide, the manual pages `brainmaker(1)`, `brainmaker-sign(1)`, and `brainmaker.env(5)`, and one numbered record for each design decision. `docs/INDEX.md` lists every document.
-- `session-context` now tells Claude how to write a valid note and, when the outbox holds rejected notes, to tell the operator first and then correct them; it names at most five of them with the rule that each one breaks, and the outbox section stands before the content files. The context now stays within the 10,000 characters that Claude Code takes, where a longer one lost the briefing and the outbox section, and a file that does not fit is cut at a line end and says where to read on.
 
 ## 0.1.10 (2026-10-07)
 
