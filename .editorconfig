@@ -1,0 +1,47 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{json,md,toml,yaml,yml}]
+indent_size = 2
+
+[*.rs]
+indent_size = 4
+max_line_length = 100
+
+[*.sql]
+indent_size = 4
+max_line_length = 100
+
+[*.{c,h}]
+indent_size = 4
+max_line_length = 100
+
+[*.{astro,css,html,js,jsx,mjs,ts,tsx}]
+indent_size = 2
+max_line_length = 100
+
+[*.sh]
+indent_style = space
+indent_size = 4
+shell_variant = posix
+switch_case_indent = true
+space_redirects = false
+binary_next_line = false
+
+[tools/*]
+indent_style = space
+indent_size = 4
+shell_variant = posix
+switch_case_indent = true
+space_redirects = false
+binary_next_line = false
+
+[Makefile]
+indent_style = tab

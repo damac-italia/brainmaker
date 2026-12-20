@@ -171,7 +171,7 @@ any route of a deployment.
 | The binary | Only `BRAINMAKER_CONFIG_KEY` and `CARGO_PKG_VERSION` are read at compile time. Two unit tests, `config::tests::no_endpoint_is_compiled_into_this_module` and `auth::tests::no_endpoint_is_compiled_into_this_module`, fail the build if a URL with a host enters either module. `cli::tests::the_help_text_names_no_endpoint` does the same for the help text. |
 | The repository | Every document uses `api.example.test`. The ten route keys let a deployment replace every default route name, so even the route layout need not appear here. |
 | The workflow logs | The release workflow takes no URL as input. It builds, checksums, and signs. |
-| The release notes and assets | The manifest carries a version and one SHA-256 per platform. `selfupdate::tests::the_manifest_type_carries_no_url` fails the build if a `url` field returns to the manifest type. GitHub writes the notes from merged pull request titles, so a title must name no endpoint. |
+| The release notes and assets | The manifest carries a version and one SHA-256 per platform. `selfupdate::tests::the_manifest_type_carries_no_url` fails the build if a `url` field returns to the manifest type. The notes are the section of the version in `CHANGELOG.md`, so that file must name no endpoint. |
 
 The base URL, the OAuth2 endpoint, and any custom routes reach a machine only in the provisioning
 file, and that file is sealed on first use and then deleted. A public release therefore discloses
@@ -190,7 +190,7 @@ with a space or any other character that cannot go into a URL.
 | `BRAINMAKER_API_BASE`, `SWETSI_JWT_ENDPOINT` | the same file | the same |
 | The access token | process memory only | Never written to disk. The server expires it 10 minutes after it issues it, and the client uses it for one hour at most. |
 | `BRAINMAKER_CONFIG_KEY` | a repository secret, read at build time | Never in the repository. `build.rs` declares `cargo:rerun-if-env-changed`, so a cached build cannot ship a stale key. The dependencies build first with no secret set. |
-| `BRAINMAKER_SIGNING_KEY` | a repository secret, read at release time | Never in the repository, and never on a machine that serves the API. Only a run for a `v*` tag reads it. The signing step reads it from the environment, so it never reaches the runner's disk. |
+| `BRAINMAKER_SIGNING_KEY` | a repository secret, read at release time | Never in the repository, and never on a machine that serves the API. Only a run that the push of a `v*` tag started reads it. The signing step reads it from the environment, so it never reaches the runner's disk. |
 
 The manifest signing key's public half is not a secret. It lives in `PUBLIC_KEYS` in
 [`src/signature.rs`](../src/signature.rs) and is committed. `brainmaker status` prints how many keys
@@ -211,12 +211,14 @@ The release workflow applies these controls:
 | Control | Effect |
 |---|---|
 | Token scope | The workflow token can read the repository and nothing more. The manifest job alone may write, because it creates the release. |
-| Pinned actions | Every action in every workflow is pinned by commit SHA. Dependabot raises the updates. |
-| Checkout credentials | `persist-credentials: false` on both checkouts, so the token does not stay on the runner's disk |
+| Pinned actions | Every action in every workflow is pinned by commit SHA. The maintainer raises a pin by hand. |
+| Checkout credentials | `persist-credentials: false` on every checkout, so the token does not stay on the runner's disk |
+| Preflight | Before any other job starts, the tag must name the version in `Cargo.toml`, and `CHANGELOG.md` must hold a section for that version. |
+| Tests before builds | Clippy and the tests run on Linux, macOS, and Windows before any build starts. A failure on one system stops the release. The `test` job holds no secret. |
 | Split build | The dependencies build with no secret set. A second build then compiles the `brainmaker` crate alone with `BRAINMAKER_CONFIG_KEY` set, so no dependency build script sees the key. |
 | Signing tool | `brainmaker-sign` builds in a step with no secret set. The signing step then runs the finished binary. |
-| Tag gate | Only a run for a `v*` tag checks the signing key, signs the manifest, verifies it against `PUBLIC_KEYS` alone, and creates the release. A run started by hand signs nothing. |
-| Toolchain | The build and manifest jobs set up the toolchain with the pinned action that the `test` workflow uses. |
+| Tag gate | Only a run that the push of a `v*` tag started checks the signing key, signs the manifest, verifies it against `PUBLIC_KEYS` alone, and creates the release. A run started by hand signs and publishes nothing, whatever ref it starts from. |
+| Toolchain | Every job that compiles uses the Rust release that `rust-toolchain.toml` pins, so the compiler that tested a release also builds it. |
 
 The store is written through a temporary file and a rename, so a crash never leaves a partial file.
 The temporary file gets mode `0600` before the rename.
@@ -237,8 +239,8 @@ so an administrator can still reissue endpoints.
 
 A build that leaves `BRAINMAKER_CONFIG_KEY` unset falls back to a published development key.
 `brainmaker status` reports which one a binary carries on its `key` line: `release` or
-`development`. The release workflow fails before it builds anything when the repository secret is
-absent.
+`development`. The release workflow fails before it builds a release binary when the repository
+secret is absent.
 
 Rotating `BRAINMAKER_CONFIG_KEY` makes every existing stored configuration unreadable. Every
 employee then has to import a fresh provisioning file.
@@ -283,8 +285,9 @@ either a URL or a file name. That excludes `/`, `.`, `..`, `%`, and `?`.
 
 The archive arrives over the network, so `archive::extract` applies five controls:
 
-1. It rejects any entry whose path escapes the destination, which covers `..` segments and absolute
-   paths.
+1. It rejects any entry whose path escapes the destination, which covers `..` segments and a drive
+   letter inside a path. An absolute path loses its root, so its file lands inside the destination.
+   On Windows, it also rejects a name that Windows reserves or cannot store.
 2. It rejects symbolic links, which can point outside the destination after the extraction.
 3. It discards the setuid bit, the setgid bit, the sticky bit, the group-write bit, and the
    other-write bit from every extracted file, and always keeps the owner able to read and write.
@@ -562,25 +565,33 @@ every person who received it.
 | Replacement binary | 128 MiB |
 
 Every cap reads one byte past the limit, so an oversized body fails rather than being silently
-truncated. The caps are constants in [`src/config.rs`](../src/config.rs).
+truncated. A cap on a response counts the bytes after a compressed body is expanded. The caps are
+constants in [`src/config.rs`](../src/config.rs).
 
 ## Dependency policy
 
 | Crate | Requirement | Role |
 |---|---|---|
-| `anyhow` | 1.0.104 | Error context |
-| `ring` | 0.17 | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
-| `serde`, `serde_json` | 1.0.229, 1.0.151 | Manifest, state, and `settings.json` parsing; `serde_json` with `preserve_order` |
-| `ureq` | 3.3.0 | HTTP client |
-| `zip` | 8.6.0 | Archive extraction, `deflate-flate2-zlib-rs` only, which reads and does not build a second compressor, default features off |
+| `anyhow` | =1.0.105 | Error context |
+| `ring` | =0.17.14 | AES-256-GCM, HKDF-SHA256, SHA-256, and Ed25519 verification |
+| `serde`, `serde_json` | =1.0.230, =1.0.157 | Manifest, state, and `settings.json` parsing; `serde_json` with `preserve_order` |
+| `ureq` | =3.5.2 | HTTP client, with TLS through `ring` |
+| `zip` | =9.10.0 | Archive extraction, `deflate-flate2-zlib-rs` only, which reads and does not build a second compressor |
 
-The requirement column is the one in `Cargo.toml`. The release workflow runs
-`cargo build --release --locked`, so a release builds the versions in the committed `Cargo.lock`,
-which a Dependabot bump can raise inside a requirement without changing it. Adding a dependency
-therefore requires a lock-file commit and a review. `Cargo.toml` declares `rust-version = "1.89"`.
+The requirement column is the one in `Cargo.toml`. Each requirement is an exact pin with the default
+features off, and it names the features in use. The release workflow runs
+`cargo build --release --locked`, so a release builds the versions in the committed `Cargo.lock`. A
+new version of a direct dependency therefore needs a change of both files and a review, and a new
+version of an indirect one needs a change of `Cargo.lock` and a review. `rust-toolchain.toml` pins
+the compiler to 1.96.1, and `Cargo.toml` declares `rust-version = "1.96"`.
 
-The `dependency-review` workflow blocks a pull request that adds a dependency with a high-severity
-advisory. Dependabot raises weekly updates for Cargo and for GitHub Actions.
+`ureq` is held below 3.6. From that version on, its `rustls` feature builds `aws-lc-rs`, and no
+feature of `ureq` selects `ring`. To raise it and keep `ring`, name `rustls` as a direct dependency
+with its `ring` feature, and give its provider to the agent.
+
+No workflow raises a dependency, and none reports an advisory. The maintainer checks the crates in
+`Cargo.lock` and the actions in the workflows against the published advisories before each release,
+and raises them on the development forge through a pull request.
 
 ## Reporting a vulnerability
 

@@ -10,8 +10,9 @@ one for each note that is ready in the outbox, and one for the diagnostic report
 receives a removal order stops after the content check, removes brainmaker from the machine, and
 makes one more request: the removal report.
 
-A second binary, `brainmaker-sign`, lives in [`tools/sign.rs`](../tools/sign.rs). It builds only
-under the `sign` feature and never ships.
+A second binary, `brainmaker-sign`, lives in
+[`src/bin/brainmaker-sign.rs`](../src/bin/brainmaker-sign.rs). It builds only under the `sign`
+feature and never ships.
 
 ## Components
 
@@ -528,9 +529,9 @@ different path means issuing a new provisioning file rather than editing one man
 
 They are separate because they protect different things and are held by different people. The
 software key signs what replaces the running executable, so it stays off every server and reaches
-CI only as a repository secret. The content key signs what lands in `content/`, which changes
-whenever the shared vault does, so whoever publishes content must hold it: a deploy host, in
-practice.
+the release workflow only as a repository secret. The content key signs what lands in `content/`,
+which changes whenever the shared vault does, so whoever publishes content must hold it: a deploy
+host, in practice.
 
 One list would collapse those into a single capability: the machine that publishes a note could
 sign a manifest and replace every binary in the fleet. A unit test fails the build if a key ever
@@ -868,8 +869,9 @@ the swap leaves the old content in `.trash/` and no `content/`. When `sync` star
 `content/`. If another run holds the lock, that run may be inside its own swap, so `sync` leaves
 `.trash/` alone.
 
-The lock is `File::try_lock` from the standard library, which is stable since Rust 1.89, so
-`Cargo.toml` declares `rust-version = "1.89"`.
+The lock is `File::try_lock` from the standard library, which is stable since Rust 1.89.
+`Cargo.toml` declares `rust-version = "1.96"`, and `rust-toolchain.toml` pins the compiler to
+1.96.1.
 
 The tradeoff: a run that finds the lock held for 30 seconds installs nothing, so the update arrives
 with the next run. The lock is advisory. It orders `brainmaker` runs only, and `uninstall` takes no
@@ -906,7 +908,8 @@ workflow names `musl-gcc` explicitly for both targets rather than relying on the
 `ring` computes SHA-256 as well as the AEAD, HKDF, and Ed25519 operations, so no separate hash
 crate is needed. The home directory comes from `std::env::home_dir`. `zip` builds with the
 `deflate-flate2-zlib-rs` feature alone, which reads deflate and does not build the zopfli
-compressor. HTTP Basic needs one base64 encoding, which `auth::base64` carries in about 20 lines.
+compressor. `ureq` stays below 3.6, because its own TLS feature then builds `aws-lc-rs`, a second
+crypto library beside `ring`. HTTP Basic needs one base64 encoding, which `auth::base64` carries in about 20 lines.
 
 The tradeoff: a few small functions live in this crate rather than in a dependency, and their
 tests live here too.

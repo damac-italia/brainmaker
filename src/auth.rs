@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The OAuth2 client-credentials grant that authorises every API request.
+//! The `OAuth2` client-credentials grant that authorises every API request.
 //!
 //! # Why this exists
 //!
@@ -31,7 +31,7 @@
 //! note, and `outbox:read` for the admin commands. A sync token therefore
 //! never carries the right to write, and a client whose issuer grants no
 //! `outbox:write` still syncs. The issuer answers a scope it does not grant
-//! with `invalid_scope`, which [`InvalidScope`] carries.
+//! with `invalid_scope`, which [`TokenError::InvalidScope`] names.
 //!
 //! `link` asks for the two outbox scopes once, through [`grants`], to learn
 //! whether the credential is the admin's. [`crate::link`] says what it does
@@ -48,11 +48,11 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use thiserror::Error;
 
-use crate::cause::{self, Cause};
-use crate::config::{Config, Credentials};
+use crate::config::{CLIENT_ID_ENV, CLIENT_SECRET_ENV, Config, Credentials, JWT_ENDPOINT_ENV};
+use crate::provision::KEY_TOKEN_PATH;
 use crate::remote;
 
 /// The scope that a sync needs. brainmaker asks for it explicitly.
@@ -68,7 +68,7 @@ pub const SCOPE_OUTBOX_READ: &str = "outbox:read";
 
 /// Lifetime we assume when the response omits `expires_in`. The server issues a
 /// token that lasts 10 minutes.
-const DEFAULT_LIFETIME: Duration = Duration::from_secs(600);
+const DEFAULT_LIFETIME: Duration = Duration::from_mins(10);
 
 /// How long before the server's expiry we stop using a token.
 ///
@@ -81,7 +81,7 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
 /// The value reaches us from the network and is added to a clock reading. One
 /// hour is six times what the server issues, and it keeps that sum far from an
 /// overflow.
-const MAX_LIFETIME: Duration = Duration::from_secs(3600);
+const MAX_LIFETIME: Duration = Duration::from_hours(1);
 
 /// Longest token we accept. A token longer than this is a server fault.
 const MAX_TOKEN_LEN: usize = 8192;
@@ -89,34 +89,92 @@ const MAX_TOKEN_LEN: usize = 8192;
 /// Largest token response we read.
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 
-/// The issuer answered that this client may not ask for `scope`.
-///
-/// A caller finds it with `downcast_ref` on the error that [`bearer`] returns,
-/// and treats it as a setting of the issuer rather than as a failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidScope {
-    pub scope: String,
+/// The issuer gave this run no token.
+#[derive(Debug, Error)]
+#[error("cannot get an access token from {url}")]
+pub struct AuthError {
+    pub url: String,
+    #[source]
+    pub reason: TokenError,
 }
 
-impl std::fmt::Display for InvalidScope {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the token endpoint does not grant this client the scope {}",
-            self.scope
-        )
+impl AuthError {
+    /// True when the issuer does not grant the scope that the run asked for.
+    /// A caller treats that as a setting of the issuer rather than as a
+    /// failure.
+    pub fn is_invalid_scope(&self) -> bool {
+        matches!(self.reason, TokenError::InvalidScope { .. })
     }
 }
 
-impl std::error::Error for InvalidScope {}
-
-/// True when `error` says that the issuer does not grant a scope.
-pub fn is_invalid_scope(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<InvalidScope>().is_some()
+/// Why the issuer gave no token. No variant holds a token or a credential.
+#[derive(Debug, Error)]
+pub enum TokenError {
+    /// The issuer answered that this client may not ask for `scope`.
+    #[error("the token endpoint does not grant this client the scope {scope}")]
+    InvalidScope { scope: String },
+    /// The issuer answered 400 or 401, and did not name the scope.
+    #[error(
+        "the token endpoint rejected the client credentials with HTTP {status}; \
+         check {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV}, and check that the client may ask for \
+         the scope {scope}{}",
+        appended(message.as_deref())
+    )]
+    Rejected {
+        status: u16,
+        scope: String,
+        /// The issuer's own explanation, as one line of printable text.
+        message: Option<String>,
+    },
+    /// The issuer answered any other status that is not a success.
+    #[error(
+        "the token endpoint returned HTTP {status}{}{}",
+        if *status == 404 {
+            format!(" Not Found; check {JWT_ENDPOINT_ENV} and {KEY_TOKEN_PATH}")
+        } else {
+            String::new()
+        },
+        appended(message.as_deref())
+    )]
+    Status {
+        status: u16,
+        message: Option<String>,
+    },
+    #[error("the token request timed out")]
+    TimedOut,
+    #[error("cannot resolve the token endpoint host name")]
+    HostNotFound,
+    #[error(transparent)]
+    Transport(ureq::Error),
+    #[error("cannot read the token response body")]
+    Body(#[source] ureq::Error),
+    #[error("the token endpoint did not return the expected JSON object")]
+    Shape(#[source] serde_json::Error),
+    /// The body is one JSON string. It can be the token itself, so the error
+    /// of the parser, which quotes the string, stays out.
+    #[error("the token endpoint did not return the expected JSON object: it returned a string")]
+    BareString,
+    #[error("the token endpoint returned the token type {kind:?}, and brainmaker sends Bearer")]
+    TokenType { kind: String },
+    #[error("the token endpoint returned an empty access_token")]
+    Empty,
+    #[error(
+        "the token endpoint returned an access_token of {length} bytes, \
+         larger than the limit of {MAX_TOKEN_LEN} bytes"
+    )]
+    TooLong { length: usize },
+    #[error("the token endpoint returned an access_token with a character we cannot send")]
+    Unsendable,
 }
 
-/// Body of a successful `POST {jwt_endpoint}/oauth2/token`.
-#[derive(Debug, Deserialize)]
+/// The server's own explanation after a colon, or nothing.
+pub fn appended(message: Option<&str>) -> String {
+    message.map_or_else(String::new, |message| format!(": {message}"))
+}
+
+/// Body of a successful `POST {jwt_endpoint}/oauth2/token`. It holds the
+/// token, so it has no [`std::fmt::Debug`] output.
+#[derive(Deserialize)]
 struct TokenResponse {
     access_token: String,
     /// Seconds until the server expires the token.
@@ -194,8 +252,8 @@ impl TokenCache {
 ///
 /// Returns `Ok(None)` when no credential is configured, which leaves the
 /// request without an `Authorization` header. An issuer that does not grant
-/// the scope gives an error that holds [`InvalidScope`].
-pub fn bearer(config: &Config, scope: &str) -> Result<Option<String>> {
+/// the scope gives an error for which [`AuthError::is_invalid_scope`] is true.
+pub fn bearer(config: &Config, scope: &str) -> Result<Option<String>, AuthError> {
     let (Some(credentials), Some(url)) = (config.credentials(), config.token_url()) else {
         return Ok(None);
     };
@@ -204,8 +262,8 @@ pub fn bearer(config: &Config, scope: &str) -> Result<Option<String>> {
         return Ok(Some(token));
     }
 
-    let (token, lifetime) = request_token(credentials, &url, scope)
-        .with_context(|| format!("cannot get an access token from {url}"))?;
+    let (token, lifetime) =
+        request_token(credentials, &url, scope).map_err(|reason| AuthError { url, reason })?;
     config.tokens().put(scope, &token, lifetime);
     Ok(Some(token))
 }
@@ -223,10 +281,10 @@ pub fn received(config: &Config, scope: &str) -> bool {
 /// An `invalid_scope` answer is false, and so is a run with no credential,
 /// which sends its requests with no token at all. Any other failure is an
 /// error, because it says nothing about what the issuer grants.
-pub fn grants(config: &Config, scope: &str) -> Result<bool> {
+pub fn grants(config: &Config, scope: &str) -> Result<bool, AuthError> {
     match bearer(config, scope) {
         Ok(token) => Ok(token.is_some()),
-        Err(error) if is_invalid_scope(&error) => Ok(false),
+        Err(error) if error.is_invalid_scope() => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -238,8 +296,7 @@ pub fn grants(config: &Config, scope: &str) -> Result<bool> {
 /// bounded value.
 fn usable_lifetime(expires_in: Option<u64>) -> Duration {
     expires_in
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_LIFETIME)
+        .map_or(DEFAULT_LIFETIME, Duration::from_secs)
         .min(MAX_LIFETIME)
         .saturating_sub(EXPIRY_MARGIN)
 }
@@ -249,7 +306,11 @@ fn usable_lifetime(expires_in: Option<u64>) -> Duration {
 /// Returns the token and the time for which this client will use it. That time
 /// comes from [`usable_lifetime`]: the server's value, cut to at most
 /// [`MAX_LIFETIME`], less [`EXPIRY_MARGIN`].
-fn request_token(credentials: &Credentials, url: &str, scope: &str) -> Result<(String, Duration)> {
+fn request_token(
+    credentials: &Credentials,
+    url: &str,
+    scope: &str,
+) -> Result<(String, Duration), TokenError> {
     let agent = remote::build_agent(remote::TEXT_TIMEOUT);
 
     let mut response = agent
@@ -267,19 +328,24 @@ fn request_token(credentials: &Credentials, url: &str, scope: &str) -> Result<(S
         .with_config()
         .limit(MAX_RESPONSE_BYTES)
         .read_to_string()
-        .context("cannot read the token response body")?;
+        .map_err(TokenError::Body)?;
 
     if !status.is_success() {
         return Err(reject(status.as_u16(), &body, scope));
     }
 
-    let parsed: TokenResponse = serde_json::from_str(&body)
-        .context("the token endpoint did not return the expected JSON object")?;
+    let parsed: TokenResponse = serde_json::from_str(&body).map_err(|error| {
+        if body.trim_start().starts_with('"') {
+            TokenError::BareString
+        } else {
+            TokenError::Shape(error)
+        }
+    })?;
 
-    if let Some(kind) = parsed.token_type.as_deref()
+    if let Some(kind) = parsed.token_type
         && !kind.eq_ignore_ascii_case("bearer")
     {
-        bail!("the token endpoint returned the token type {kind:?}, and brainmaker sends Bearer");
+        return Err(TokenError::TokenType { kind });
     }
 
     let token = parsed.access_token;
@@ -295,64 +361,46 @@ fn request_token(credentials: &Credentials, url: &str, scope: &str) -> Result<(S
 /// The token reaches us from the network and goes straight into an
 /// `Authorization` header, so a carriage return or a line feed inside it would
 /// let the server write further headers.
-fn check_token(token: &str) -> Result<()> {
+fn check_token(token: &str) -> Result<(), TokenError> {
     if token.is_empty() {
-        bail!("the token endpoint returned an empty access_token");
+        return Err(TokenError::Empty);
     }
     if token.len() > MAX_TOKEN_LEN {
-        bail!(
-            "the token endpoint returned an access_token of {} bytes, \
-             larger than the limit of {MAX_TOKEN_LEN} bytes",
-            token.len()
-        );
+        return Err(TokenError::TooLong {
+            length: token.len(),
+        });
     }
     if !token.chars().all(|c| matches!(c, ' '..='~')) {
-        bail!("the token endpoint returned an access_token with a character we cannot send");
+        return Err(TokenError::Unsendable);
     }
     Ok(())
 }
 
 /// Turns a non-2xx token response into a message that names the cause.
 ///
-/// An OAuth2 endpoint answers a failure as `{"error": "invalid_client"}`, and
+/// An `OAuth2` endpoint answers a failure as `{"error": "invalid_client"}`, and
 /// it may add an `error_description`. That body says which half of the
 /// credential the server objected to, so it is appended to the guidance. An
-/// `invalid_scope` answer becomes [`InvalidScope`], which a caller can find.
-fn reject(code: u16, body: &str, scope: &str) -> anyhow::Error {
-    if (code == 400 || code == 401) && oauth_error(body).as_deref() == Some("invalid_scope") {
-        return anyhow::Error::new(InvalidScope {
+/// `invalid_scope` answer becomes [`TokenError::InvalidScope`], which a caller
+/// can find.
+fn reject(status: u16, body: &str, scope: &str) -> TokenError {
+    let message = remote::message_from_body(body);
+    match status {
+        400 | 401 if oauth_error(body).as_deref() == Some("invalid_scope") => {
+            TokenError::InvalidScope {
+                scope: scope.to_string(),
+            }
+        }
+        400 | 401 => TokenError::Rejected {
+            status,
             scope: scope.to_string(),
-        });
+            message,
+        },
+        _ => TokenError::Status { status, message },
     }
-    let headline = match code {
-        400 | 401 => format!(
-            "the token endpoint rejected the client credentials with HTTP {code}; \
-             check {} and {}, and check that the client may ask for the scope {scope}",
-            crate::config::CLIENT_ID_ENV,
-            crate::config::CLIENT_SECRET_ENV
-        ),
-        404 => format!(
-            "the token endpoint returned HTTP 404 Not Found; check {} and {}",
-            crate::config::JWT_ENDPOINT_ENV,
-            crate::provision::KEY_TOKEN_PATH
-        ),
-        _ => format!("the token endpoint returned HTTP {code}"),
-    };
-
-    // A report names the cause as a word: the issuer refused the credentials,
-    // or it answered some other status.
-    let cause = match code {
-        400 | 401 => Cause::Credentials,
-        _ => Cause::Http,
-    };
-    let text = match remote::message_from_body(body) {
-        Some(message) => format!("{headline}: {message}"),
-        None => headline,
-    };
-    cause::failed(cause, Some(code), text)
 }
 
-/// The `error` code of an OAuth2 error body, such as `invalid_scope`.
+/// The `error` code of an `OAuth2` error body, such as `invalid_scope`.
 fn oauth_error(body: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct OAuthError {
@@ -368,14 +416,15 @@ fn oauth_error(body: &str) -> Option<String> {
 ///
 /// A status no longer reaches here: the agent takes one as a value, and
 /// [`reject`] reports it. What is left is a transport failure.
-fn describe(error: ureq::Error) -> anyhow::Error {
+fn describe(error: ureq::Error) -> TokenError {
     match error {
-        ureq::Error::StatusCode(code) => anyhow::anyhow!("the token endpoint returned HTTP {code}"),
-        ureq::Error::Timeout(_) => remote::unanswered("the token request timed out"),
-        ureq::Error::HostNotFound => {
-            remote::unanswered("cannot resolve the token endpoint host name")
-        }
-        other => anyhow::anyhow!(other),
+        ureq::Error::StatusCode(status) => TokenError::Status {
+            status,
+            message: None,
+        },
+        ureq::Error::Timeout(_) => TokenError::TimedOut,
+        ureq::Error::HostNotFound => TokenError::HostNotFound,
+        other => TokenError::Transport(other),
     }
 }
 
@@ -388,9 +437,9 @@ pub fn base64(input: &[u8]) -> String {
 
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
         let triple = (b0 << 16) | (b1 << 8) | b2;
 
         out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
@@ -412,6 +461,7 @@ pub fn base64(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cause::chain;
     use crate::testutil::{Route, Server, temp_dir};
 
     #[test]
@@ -451,18 +501,18 @@ mod tests {
         let cache = TokenCache::default();
         assert_eq!(cache.get(SCOPE_SYNC), None);
 
-        cache.put(SCOPE_SYNC, "a-token", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "a-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_SYNC).as_deref(), Some("a-token"));
     }
 
     #[test]
     fn the_cache_keeps_one_token_per_scope() {
         let cache = TokenCache::default();
-        cache.put(SCOPE_SYNC, "sync-token", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "sync-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_OUTBOX_WRITE), None);
         assert!(!cache.received(SCOPE_OUTBOX_WRITE));
 
-        cache.put(SCOPE_OUTBOX_WRITE, "write-token", Duration::from_secs(60));
+        cache.put(SCOPE_OUTBOX_WRITE, "write-token", Duration::from_mins(1));
         assert_eq!(cache.get(SCOPE_SYNC).as_deref(), Some("sync-token"));
         assert_eq!(
             cache.get(SCOPE_OUTBOX_WRITE).as_deref(),
@@ -482,7 +532,7 @@ mod tests {
     #[test]
     fn the_cache_debug_output_never_shows_the_token() {
         let cache = TokenCache::default();
-        cache.put(SCOPE_SYNC, "super-secret-value", Duration::from_secs(60));
+        cache.put(SCOPE_SYNC, "super-secret-value", Duration::from_mins(1));
         let shown = format!("{cache:?}");
         assert!(!shown.contains("super-secret-value"), "got {shown}");
         assert_eq!(shown, "TokenCache(held for sync)");
@@ -492,13 +542,16 @@ mod tests {
     fn bounds_the_lifetime_that_the_server_names() {
         assert_eq!(
             usable_lifetime(Some(u64::MAX)),
-            MAX_LIFETIME - EXPIRY_MARGIN
+            MAX_LIFETIME.checked_sub(EXPIRY_MARGIN).unwrap()
         );
         assert_eq!(
             usable_lifetime(Some(600)),
-            Duration::from_secs(600) - EXPIRY_MARGIN
+            Duration::from_mins(10).checked_sub(EXPIRY_MARGIN).unwrap()
         );
-        assert_eq!(usable_lifetime(None), DEFAULT_LIFETIME - EXPIRY_MARGIN);
+        assert_eq!(
+            usable_lifetime(None),
+            DEFAULT_LIFETIME.checked_sub(EXPIRY_MARGIN).unwrap()
+        );
         // A lifetime shorter than the margin is zero, not negative.
         assert_eq!(usable_lifetime(Some(5)), Duration::ZERO);
     }
@@ -598,8 +651,26 @@ mod tests {
 
         let error = bearer(&config, SCOPE_SYNC).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("token type"), "got {text}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_token_that_comes_as_a_bare_string_reaches_no_error() {
+        let server = serving_token(200, " \"the-bare-token\"");
+        let dir = temp_dir("auth-bare-string");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let error = bearer(&config, SCOPE_SYNC).unwrap_err();
+
+        let text = chain(&error);
+        assert!(text.ends_with("it returned a string"), "got {text}");
+        assert!(
+            !format!("{text} {error:?}").contains("the-bare-token"),
+            "the error holds the token"
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -614,7 +685,7 @@ mod tests {
 
         let error = bearer(&config, SCOPE_SYNC).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("cannot send"), "got {text}");
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -631,7 +702,7 @@ mod tests {
 
         let error = bearer(&config, SCOPE_SYNC).unwrap_err();
 
-        let text = format!("{error:#}");
+        let text = chain(&error);
         assert!(text.contains("invalid_client"), "got {text}");
         assert!(text.contains("unknown client"), "got {text}");
         assert!(!text.contains("the-client-secret"), "got {text}");

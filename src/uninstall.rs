@@ -4,7 +4,7 @@
 //!
 //! # What it removes
 //!
-//! 1. The bridge that `link` wrote into `~/.claude`, and its LaunchAgent, as
+//! 1. The bridge that `link` wrote into `~/.claude`, and its `LaunchAgent`, as
 //!    `unlink` removes them. These go first: a hook or an agent left in place
 //!    would name a program that is gone, and would then fail on every run.
 //! 2. What brainmaker writes under the root: the content, the program copy
@@ -51,10 +51,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use thiserror::Error;
 
+use crate::cause::chain;
 use crate::config::Layout;
-use crate::link;
+use crate::files::{FileContext, FileError};
+use crate::link::{self, LinkError};
 use crate::outbox;
 use crate::schedule::{self, Agents};
 use crate::secretstore;
@@ -63,6 +65,19 @@ use crate::state;
 /// Prefix of every temporary file that `link` and `self-update` write beside
 /// the program copy.
 const TEMPORARY_PREFIX: &str = ".brainmaker";
+
+/// A removal that stopped part-way.
+#[derive(Debug, Error)]
+pub enum UninstallError {
+    #[error(transparent)]
+    Bridge(#[from] LinkError),
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("the program copy has no parent directory")]
+    NoProgramParent,
+    #[error("the sealed store has no parent directory")]
+    NoStoreParent,
+}
 
 /// What one run removed, and what it left.
 #[derive(Debug, Default)]
@@ -96,7 +111,7 @@ pub enum Notes {
 
 /// The question `uninstall` asks before it removes anything.
 ///
-/// `agents` names the LaunchAgent location, when this run removes one.
+/// `agents` names the `LaunchAgent` location, when this run removes one.
 pub fn question(root: &Path, claude: &Path, agents: Option<&Agents>) -> String {
     let agent = agents
         .map(|agents| format!("  - the hourly LaunchAgent {}\n", agents.plist().display()))
@@ -136,7 +151,7 @@ pub fn uninstall(
     agents: Option<&Agents>,
     notes: Notes,
     log: &dyn Fn(&str),
-) -> Result<Report> {
+) -> Result<Report, UninstallError> {
     let root = layout.root();
     let mut report = Report::default();
 
@@ -200,17 +215,15 @@ fn remove_root(
     notes: Notes,
     report: &mut Report,
     log: &dyn Fn(&str),
-) -> Result<()> {
+) -> Result<(), UninstallError> {
     let root = layout.root();
     let installed = link::installed_program(root);
-    let bin = installed
-        .parent()
-        .context("the program copy has no parent directory")?;
+    let bin = installed.parent().ok_or(UninstallError::NoProgramParent)?;
     let state = layout.state_file();
     let store = layout.store_path();
     let confidential = store
         .parent()
-        .context("the sealed store has no parent directory")?
+        .ok_or(UninstallError::NoStoreParent)?
         .to_path_buf();
 
     let operator = layout.operator_file();
@@ -263,12 +276,13 @@ fn remove_root(
             // Windows refuses to delete a program while it runs.
             Err(error) if program.is_some_and(|exe| link::same_file(exe, &path)) => {
                 log(&format!(
-                    "notice: cannot remove {}, which is the program that runs now: {error:#}. \
+                    "notice: cannot remove {}, which is the program that runs now: {}. \
                      Delete it once this command exits.",
-                    path.display()
+                    path.display(),
+                    chain(&error)
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 
@@ -290,8 +304,21 @@ fn remove_root(
         }
     }
 
+    remove_empty_dirs(root, bin, &confidential, report, log)?;
+    Ok(())
+}
+
+/// Removes the directories that are now empty, and reports what happened to
+/// the root.
+fn remove_empty_dirs(
+    root: &Path,
+    bin: &Path,
+    confidential: &Path,
+    report: &mut Report,
+    log: &dyn Fn(&str),
+) -> Result<(), FileError> {
     remove_if_empty(bin)?;
-    remove_if_empty(&confidential)?;
+    remove_if_empty(confidential)?;
     let target = fs::read_link(root).ok();
     let left = remove_if_empty(root)?;
     if left.is_empty() {
@@ -317,20 +344,16 @@ fn remove_root(
 
 /// The program copy in `bin`, and every temporary file that `link` and
 /// `self-update` leave beside it.
-fn program_files(bin: &Path, program: &Path) -> Result<Vec<PathBuf>> {
+fn program_files(bin: &Path, program: &Path) -> Result<Vec<PathBuf>, FileError> {
     let entries = match fs::read_dir(bin) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", bin.display()));
-        }
+        Err(error) => return Err(error).at("read", bin),
     };
 
     let mut found = Vec::new();
     for entry in entries {
-        let path = entry
-            .with_context(|| format!("cannot read {}", bin.display()))?
-            .path();
+        let path = entry.at("read", bin)?.path();
         let temporary = path
             .file_name()
             .is_some_and(|name| name.to_string_lossy().starts_with(TEMPORARY_PREFIX));
@@ -345,13 +368,11 @@ fn program_files(bin: &Path, program: &Path) -> Result<Vec<PathBuf>> {
 /// Removes `path` when it exists: a directory with everything in it, or a
 /// file. A symbolic link goes, and what it names stays. Returns true when
 /// something was removed.
-fn remove(path: &Path) -> Result<bool> {
+fn remove(path: &Path) -> Result<bool, FileError> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", path.display()));
-        }
+        Err(error) => return Err(error).at("read", path),
     };
     let removed = if meta.is_symlink() {
         link::remove_link(path)
@@ -365,7 +386,7 @@ fn remove(path: &Path) -> Result<bool> {
         // Another run removed it between the look and the removal. Two runs
         // can obey one removal order at the same time.
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("cannot remove {}", path.display())),
+        Err(error) => Err(error).at("remove", path),
     }
 }
 
@@ -373,18 +394,16 @@ fn remove(path: &Path) -> Result<bool> {
 /// holds otherwise, sorted. A missing directory holds nothing. A directory
 /// reached through a symbolic link loses the link, and the directory that the
 /// link names stays.
-fn remove_if_empty(path: &Path) -> Result<Vec<String>> {
+fn remove_if_empty(path: &Path) -> Result<Vec<String>, FileError> {
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", path.display()));
-        }
+        Err(error) => return Err(error).at("read", path),
     };
 
     let mut names = Vec::new();
     for entry in entries {
-        let entry = entry.with_context(|| format!("cannot read {}", path.display()))?;
+        let entry = entry.at("read", path)?;
         names.push(entry.file_name().to_string_lossy().into_owned());
     }
     if names.is_empty() {
@@ -394,7 +413,7 @@ fn remove_if_empty(path: &Path) -> Result<Vec<String>> {
         } else {
             fs::remove_dir(path)
         }
-        .with_context(|| format!("cannot remove {}", path.display()))?;
+        .at("remove", path)?;
     }
     names.sort();
     Ok(names)

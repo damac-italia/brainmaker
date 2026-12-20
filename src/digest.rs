@@ -11,26 +11,41 @@ use std::fs;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use ring::digest::{Context as DigestContext, SHA256};
+use ring::digest::{Context, SHA256};
+use thiserror::Error;
+
+use crate::files::{FileContext, FileError};
 
 /// Length of a SHA-256 written as hexadecimal.
 const SHA256_HEX_LEN: usize = 64;
+
+/// A digest that no file can have, or that a download does not have.
+#[derive(Debug, Error)]
+pub enum DigestError {
+    #[error(
+        "{what} carries the invalid SHA-256 {value:?}; expected {SHA256_HEX_LEN} hexadecimal characters"
+    )]
+    Invalid { what: &'static str, value: String },
+    #[error("the download does not match {what}: expected {expected}, got {actual}")]
+    Mismatch {
+        what: &'static str,
+        expected: String,
+        actual: String,
+    },
+}
 
 /// Computes the SHA-256 of a file, streaming it.
 ///
 /// The file is read in 64 KiB blocks, so an archive of any size costs the same
 /// memory.
-pub fn sha256_of(path: &Path) -> Result<String> {
-    let file = fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+pub fn sha256_of(path: &Path) -> Result<String, FileError> {
+    let file = fs::File::open(path).at("open", path)?;
     let mut reader = BufReader::new(file);
-    let mut hasher = DigestContext::new(&SHA256);
-    let mut buffer = [0u8; 64 * 1024];
+    let mut hasher = Context::new(&SHA256);
+    let mut buffer = vec![0u8; 64 * 1024];
 
     loop {
-        let read = reader
-            .read(&mut buffer)
-            .with_context(|| format!("cannot read {}", path.display()))?;
+        let read = reader.read(&mut buffer).at("read", path)?;
         if read == 0 {
             break;
         }
@@ -56,13 +71,13 @@ fn hex(bytes: &[u8]) -> String {
 ///
 /// `what` names the source in the message, so an operator reading the error
 /// knows which document carried the bad value.
-pub fn checked_sha256(value: &str, what: &str) -> Result<String> {
+pub fn checked_sha256(value: &str, what: &'static str) -> Result<String, DigestError> {
     let trimmed = value.trim().to_ascii_lowercase();
     if trimmed.len() != SHA256_HEX_LEN || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        bail!(
-            "{what} carries the invalid SHA-256 {value:?}; \
-             expected {SHA256_HEX_LEN} hexadecimal characters"
-        );
+        return Err(DigestError::Invalid {
+            what,
+            value: value.to_string(),
+        });
     }
     Ok(trimmed)
 }
@@ -71,11 +86,15 @@ pub fn checked_sha256(value: &str, what: &str) -> Result<String> {
 ///
 /// Both values are compared in the checked lower-case form, so a server that
 /// writes upper-case hexadecimal does not fail a download that is correct.
-pub fn check_matches(actual: &str, expected: &str, what: &str) -> Result<()> {
+pub fn check_matches(actual: &str, expected: &str, what: &'static str) -> Result<(), DigestError> {
     let actual = checked_sha256(actual, "the downloaded file")?;
     let expected = checked_sha256(expected, what)?;
     if actual != expected {
-        bail!("the download does not match {what}: expected {expected}, got {actual}");
+        return Err(DigestError::Mismatch {
+            what,
+            expected,
+            actual,
+        });
     }
     Ok(())
 }

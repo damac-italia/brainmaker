@@ -136,16 +136,14 @@ pub fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
     bytes
 }
 
-/// A base URL that nothing listens on, which stands for a server that cannot be
-/// reached.
+/// A base URL whose port refuses every connection, which stands for a server
+/// that cannot be reached.
 ///
-/// The function takes a free port from the operating system and gives it back,
-/// so a request to the URL fails to connect.
+/// The port is a fixed one below the range from which a system takes a free
+/// port. A free port that this function gave back could go to the [`Server`]
+/// of another test, and that server would then answer the request.
 pub fn closed_port_base() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port is free");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
+    "http://127.0.0.1:1".to_string()
 }
 
 /// One request as the server received it.
@@ -309,7 +307,7 @@ impl Server {
         let thread = {
             let requests = Arc::clone(&requests);
             let stop = Arc::clone(&stop);
-            std::thread::spawn(move || serve(listener, &routes, &requests, &stop))
+            std::thread::spawn(move || serve(&listener, &routes, &requests, &stop))
         };
 
         Self {
@@ -357,7 +355,7 @@ impl Drop for Server {
 
 /// Accepts connections and answers each one, until `stop` is set.
 fn serve(
-    listener: TcpListener,
+    listener: &TcpListener,
     routes: &[Route],
     requests: &Mutex<Vec<Received>>,
     stop: &AtomicBool,
@@ -382,6 +380,8 @@ fn answer(
     served: &mut [usize],
     requests: &Mutex<Vec<Received>>,
 ) {
+    use std::fmt::Write as _;
+
     // A client that connects and says nothing must not hold the server.
     let _ = stream.set_read_timeout(Some(HEAD_TIMEOUT));
 
@@ -404,14 +404,16 @@ fn answer(
     };
     let status = reply.status;
     let reason = if status == 200 { "OK" } else { "Error" };
-    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    let mut head = String::new();
+    let _ = write!(head, "HTTP/1.1 {status} {reason}\r\n");
     for (name, value) in &reply.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = writeln!(head, "{name}: {value}\r");
     }
-    head.push_str(&format!(
+    let _ = write!(
+        head,
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         reply.body.len()
-    ));
+    );
     let mut reply_bytes = head.into_bytes();
     reply_bytes.extend_from_slice(&reply.body);
     let reply = reply_bytes;
@@ -586,7 +588,8 @@ mod tests {
         );
         for expected in ["HTTP 429", "HTTP 500", "HTTP 500"] {
             let error = crate::remote::fetch_text(&config, &url, 1024).unwrap_err();
-            assert!(format!("{error:#}").contains(expected), "got {error:#}");
+            let text = crate::cause::chain(&error);
+            assert!(text.contains(expected), "got {text}");
         }
 
         fs::remove_dir_all(&dir).unwrap();
@@ -627,6 +630,20 @@ mod tests {
         assert_eq!(form_value(b"a=1", "scope"), None);
         assert_eq!(decode("100%"), "100%");
         assert_eq!(decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn the_closed_port_refuses_a_connection_and_is_never_handed_out() {
+        let base = closed_port_base();
+        let address = base.strip_prefix("http://").unwrap();
+        let (_, port) = address.rsplit_once(':').unwrap();
+
+        // A system hands out no port below 1024 as a free one.
+        assert!(port.parse::<u16>().unwrap() < 1024, "got the port {port}");
+        assert_eq!(
+            TcpStream::connect(address).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
     }
 
     #[test]

@@ -2,9 +2,10 @@
 
 //! Command-line parsing.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use thiserror::Error;
 
 pub const HELP: &str = "\
 brainmaker — keep the local content in step with the server
@@ -259,31 +260,40 @@ pub const DEFAULT_SYNCS_LIMIT: u32 = 50;
 /// `--limit` is absent.
 pub const DEFAULT_DIAGNOSE_LIMIT: u32 = 20;
 
+/// An option that takes no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Flag {
+    Force,
+    /// With `self-update`, report the newer version and install nothing.
+    Check,
+    /// With `sync`, skip the software version check.
+    NoUpdateCheck,
+    /// With `uninstall`, remove without asking first.
+    Yes,
+    /// `--keep-config`, leaving the provisioning file in place after import.
+    KeepConfig,
+    Quiet,
+    /// With `admin status`, `admin syncs`, and `admin diagnose`, print JSON.
+    Json,
+    /// With `admin retire`, the order also removes the outbox.
+    RemoveOutbox,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub command: Command,
-    pub force: bool,
-    pub quiet: bool,
-    /// With `self-update`, report the newer version and install nothing.
-    pub check_only: bool,
-    /// With `sync`, skip the software version check.
-    pub no_update_check: bool,
-    /// With `uninstall`, remove without asking first.
-    pub yes: bool,
+    /// The options without a value that were given.
+    pub flags: BTreeSet<Flag>,
     /// `--config`, naming a provisioning file to import.
     pub config: Option<PathBuf>,
-    /// `--keep-config`, leaving the provisioning file in place after import.
-    pub keep_config: bool,
     pub dir: Option<PathBuf>,
     pub url: Option<String>,
     /// `--claude-dir`, naming the Claude configuration directory that `link`,
     /// `unlink`, and `uninstall` write to.
     pub claude_dir: Option<PathBuf>,
-    /// `--agent-dir`, naming the directory that holds the LaunchAgent that
+    /// `--agent-dir`, naming the directory that holds the `LaunchAgent` that
     /// `link` writes and that `unlink` and `uninstall` remove.
     pub agent_dir: Option<PathBuf>,
-    /// With `admin status`, `admin syncs`, and `admin diagnose`, print JSON.
-    pub json: bool,
     /// With `admin syncs` and `admin diagnose`, the number of rows.
     pub limit: Option<u32>,
     /// With `admin syncs` and `admin diagnose`, the one client to read.
@@ -293,33 +303,79 @@ pub struct Args {
     pub target: Option<String>,
     /// With `admin retire`, the removal key to sign with.
     pub key: Option<PathBuf>,
-    /// With `admin retire`, the order also removes the outbox.
-    pub remove_outbox: bool,
+}
+
+impl Args {
+    /// True when `flag` was given on the command line.
+    pub fn has(&self, flag: Flag) -> bool {
+        self.flags.contains(&flag)
+    }
 }
 
 impl Default for Args {
     fn default() -> Self {
         Self {
             command: Command::Sync,
-            force: false,
-            quiet: false,
-            check_only: false,
-            no_update_check: false,
-            yes: false,
+            flags: BTreeSet::new(),
             config: None,
-            keep_config: false,
             dir: None,
             url: None,
             claude_dir: None,
             agent_dir: None,
-            json: false,
             limit: None,
             client: None,
             target: None,
             key: None,
-            remove_outbox: false,
         }
     }
+}
+
+/// A command line that this program refuses.
+#[derive(Debug, Error)]
+pub enum CliError {
+    #[error("{flag} is given twice; give it once")]
+    Twice { flag: &'static str },
+    #[error(
+        "{flag} needs a path, and {value:?} is another option. \
+         Write a path that starts with a hyphen as ./{value}"
+    )]
+    OptionInPlaceOfPath { flag: &'static str, value: String },
+    #[error("{flag} needs {noun}, and {value:?} is another option")]
+    OptionInPlaceOf {
+        flag: &'static str,
+        noun: &'static str,
+        value: String,
+    },
+    #[error("{flag} needs {noun}")]
+    NoValue {
+        flag: &'static str,
+        noun: &'static str,
+    },
+    #[error("--limit takes a whole number from 1 to {MAX_SYNCS_LIMIT}, got {value:?}")]
+    Limit { value: String },
+    #[error("unknown argument {given:?}; run brainmaker --help")]
+    Unknown { given: String },
+    #[error(
+        "admin needs pull-outbox, status, syncs, diagnose, or retire; run brainmaker admin \
+         --help"
+    )]
+    NoAdminCommand,
+    #[error(
+        "admin takes pull-outbox, status, syncs, diagnose, or retire, not {given:?}; run \
+         brainmaker admin --help"
+    )]
+    UnknownAdminCommand { given: String },
+    #[error("admin pull-outbox needs the directory to write the notes into")]
+    NoNotesDirectory,
+    #[error("admin {command} needs an operator, or --client <CLIENT-ID>, and not both")]
+    Target { command: &'static str },
+    #[error("{flag} has no effect with uninstall, which loads no settings")]
+    SettingsWithUninstall { flag: &'static str },
+    #[error("{flag} has no effect with {command}; run brainmaker --help")]
+    NoEffect {
+        flag: &'static str,
+        command: &'static str,
+    },
 }
 
 /// Takes the value of `flag` from the arguments.
@@ -329,32 +385,105 @@ impl Default for Args {
 /// appeared before; a second appearance is refused, because only one of the
 /// two values could take effect.
 fn value_of(
-    flag: &str,
-    noun: &str,
+    flag: &'static str,
+    noun: &'static str,
     given: bool,
     iter: &mut impl Iterator<Item = String>,
-) -> Result<String> {
+) -> Result<String, CliError> {
     if given {
-        bail!("{flag} is given twice; give it once");
+        return Err(CliError::Twice { flag });
     }
     match iter.next() {
         Some(value) if value.starts_with('-') => {
             // Only a path can be written out with ./ in front of its hyphen.
             if noun == "a path" {
-                bail!(
-                    "{flag} needs {noun}, and {value:?} is another option. \
-                     Write a path that starts with a hyphen as ./{value}"
-                );
+                return Err(CliError::OptionInPlaceOfPath { flag, value });
             }
-            bail!("{flag} needs {noun}, and {value:?} is another option")
+            Err(CliError::OptionInPlaceOf { flag, noun, value })
         }
         Some(value) => Ok(value),
-        None => bail!("{flag} needs {noun}"),
+        None => Err(CliError::NoValue { flag, noun }),
     }
 }
 
+/// Applies one option and its value, when `item` is an option.
+///
+/// Returns `false` when `item` names no option, so the caller reads it as a
+/// command or a positional value.
+fn parse_option(
+    item: &str,
+    args: &mut Args,
+    iter: &mut impl Iterator<Item = String>,
+) -> Result<bool, CliError> {
+    match item {
+        "--force" => {
+            args.flags.insert(Flag::Force);
+        }
+        "--check" => {
+            args.flags.insert(Flag::Check);
+        }
+        "--no-update-check" => {
+            args.flags.insert(Flag::NoUpdateCheck);
+        }
+        "-y" | "--yes" => {
+            args.flags.insert(Flag::Yes);
+        }
+        "--keep-config" => {
+            args.flags.insert(Flag::KeepConfig);
+        }
+        "-q" | "--quiet" => {
+            args.flags.insert(Flag::Quiet);
+        }
+        "--config" => {
+            let value = value_of("--config", "a path", args.config.is_some(), iter)?;
+            args.config = Some(PathBuf::from(value));
+        }
+        "--dir" => {
+            let value = value_of("--dir", "a path", args.dir.is_some(), iter)?;
+            args.dir = Some(PathBuf::from(value));
+        }
+        "--claude-dir" => {
+            let value = value_of("--claude-dir", "a path", args.claude_dir.is_some(), iter)?;
+            args.claude_dir = Some(PathBuf::from(value));
+        }
+        "--agent-dir" => {
+            let value = value_of("--agent-dir", "a path", args.agent_dir.is_some(), iter)?;
+            args.agent_dir = Some(PathBuf::from(value));
+        }
+        "--url" => {
+            let value = value_of("--url", "a URL", args.url.is_some(), iter)?;
+            args.url = Some(value);
+        }
+        "--json" => {
+            args.flags.insert(Flag::Json);
+        }
+        "--remove-outbox" => {
+            args.flags.insert(Flag::RemoveOutbox);
+        }
+        "--key" => {
+            let value = value_of("--key", "a path", args.key.is_some(), iter)?;
+            args.key = Some(PathBuf::from(value));
+        }
+        "--limit" => {
+            let value = value_of("--limit", "a number", args.limit.is_some(), iter)?;
+            match value.parse::<u32>() {
+                Ok(limit) if (1..=MAX_SYNCS_LIMIT).contains(&limit) => {
+                    args.limit = Some(limit);
+                }
+                _ => return Err(CliError::Limit { value }),
+            }
+        }
+        "--client" => {
+            let value = value_of("--client", "a client ID", args.client.is_some(), iter)?;
+            args.client = Some(value);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Parses the arguments that follow the program name.
-pub fn parse<I, S>(raw: I) -> Result<Action>
+pub fn parse<I, S>(raw: I) -> Result<Action, CliError>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -367,62 +496,13 @@ where
     let mut iter = raw.into_iter().map(Into::into);
 
     while let Some(item) = iter.next() {
+        if parse_option(&item, &mut args, &mut iter)? {
+            continue;
+        }
         match item.as_str() {
             "-h" | "--help" if admin_seen => return Ok(Action::AdminHelp),
             "-h" | "--help" => return Ok(Action::Help),
             "-V" | "--version" => return Ok(Action::Version),
-            "--force" => args.force = true,
-            "--check" => args.check_only = true,
-            "--no-update-check" => args.no_update_check = true,
-            "-y" | "--yes" => args.yes = true,
-            "--keep-config" => args.keep_config = true,
-            "-q" | "--quiet" => args.quiet = true,
-            "--config" => {
-                let value = value_of("--config", "a path", args.config.is_some(), &mut iter)?;
-                args.config = Some(PathBuf::from(value));
-            }
-            "--dir" => {
-                let value = value_of("--dir", "a path", args.dir.is_some(), &mut iter)?;
-                args.dir = Some(PathBuf::from(value));
-            }
-            "--claude-dir" => {
-                let value = value_of(
-                    "--claude-dir",
-                    "a path",
-                    args.claude_dir.is_some(),
-                    &mut iter,
-                )?;
-                args.claude_dir = Some(PathBuf::from(value));
-            }
-            "--agent-dir" => {
-                let value = value_of("--agent-dir", "a path", args.agent_dir.is_some(), &mut iter)?;
-                args.agent_dir = Some(PathBuf::from(value));
-            }
-            "--url" => {
-                let value = value_of("--url", "a URL", args.url.is_some(), &mut iter)?;
-                args.url = Some(value);
-            }
-            "--json" => args.json = true,
-            "--remove-outbox" => args.remove_outbox = true,
-            "--key" => {
-                let value = value_of("--key", "a path", args.key.is_some(), &mut iter)?;
-                args.key = Some(PathBuf::from(value));
-            }
-            "--limit" => {
-                let value = value_of("--limit", "a number", args.limit.is_some(), &mut iter)?;
-                match value.parse::<u32>() {
-                    Ok(limit) if (1..=MAX_SYNCS_LIMIT).contains(&limit) => {
-                        args.limit = Some(limit);
-                    }
-                    _ => bail!(
-                        "--limit takes a whole number from 1 to {MAX_SYNCS_LIMIT}, got {value:?}"
-                    ),
-                }
-            }
-            "--client" => {
-                let value = value_of("--client", "a client ID", args.client.is_some(), &mut iter)?;
-                args.client = Some(value);
-            }
             "admin" if !command_seen => {
                 admin_pending = true;
                 admin_seen = true;
@@ -448,10 +528,11 @@ where
                 args.command = Command::AdminRetire;
                 admin_pending = false;
             }
-            other if admin_pending => bail!(
-                "admin takes pull-outbox, status, syncs, diagnose, or retire, not {other:?}; run \
-                 brainmaker admin --help"
-            ),
+            other if admin_pending => {
+                return Err(CliError::UnknownAdminCommand {
+                    given: other.to_string(),
+                });
+            }
             other
                 if matches!(
                     args.command,
@@ -496,15 +577,16 @@ where
                 args.command = Command::Push;
                 command_seen = true;
             }
-            other => bail!("unknown argument {other:?}; run brainmaker --help"),
+            other => {
+                return Err(CliError::Unknown {
+                    given: other.to_string(),
+                });
+            }
         }
     }
 
     if admin_pending {
-        bail!(
-            "admin needs pull-outbox, status, syncs, diagnose, or retire; run brainmaker admin \
-             --help"
-        );
+        return Err(CliError::NoAdminCommand);
     }
     check_admin_target(&args)?;
     check_options(&args)?;
@@ -513,19 +595,19 @@ where
 }
 
 /// Fails for an admin command whose value is missing, or given twice over.
-fn check_admin_target(args: &Args) -> Result<()> {
+fn check_admin_target(args: &Args) -> Result<(), CliError> {
     match args.command {
-        Command::AdminPullOutbox if args.target.is_none() => {
-            bail!("admin pull-outbox needs the directory to write the notes into")
-        }
+        Command::AdminPullOutbox if args.target.is_none() => Err(CliError::NoNotesDirectory),
         Command::AdminSyncs if args.target.is_some() == args.client.is_some() => {
-            bail!("admin syncs needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target { command: "syncs" })
         }
         Command::AdminDiagnose if args.target.is_some() == args.client.is_some() => {
-            bail!("admin diagnose needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target {
+                command: "diagnose",
+            })
         }
         Command::AdminRetire if args.target.is_some() == args.client.is_some() => {
-            bail!("admin retire needs an operator, or --client <CLIENT-ID>, and not both")
+            Err(CliError::Target { command: "retire" })
         }
         _ => Ok(()),
     }
@@ -536,8 +618,11 @@ fn check_admin_target(args: &Args) -> Result<()> {
 /// An option that is accepted and ignored lets the user believe it took
 /// effect. The table is the "Applies to" column of the option table in
 /// docs/API.md.
-fn check_options(args: &Args) -> Result<()> {
-    use Command::*;
+fn check_options(args: &Args) -> Result<(), CliError> {
+    use Command::{
+        AdminDiagnose, AdminPullOutbox, AdminRetire, AdminStatus, AdminSyncs, Link, Push,
+        SelfUpdate, SessionContext, Status, Sync, Uninstall, Unlink,
+    };
 
     // The commands that load settings. uninstall does not, so a settings flag
     // would do nothing there.
@@ -556,10 +641,10 @@ fn check_options(args: &Args) -> Result<()> {
         AdminRetire,
     ];
 
-    let given: [(&str, bool, &[Command]); 14] = [
+    let given: [(&'static str, bool, &[Command]); 14] = [
         (
             "--json",
-            args.json,
+            args.has(Flag::Json),
             &[AdminStatus, AdminSyncs, AdminDiagnose],
         ),
         (
@@ -573,13 +658,21 @@ fn check_options(args: &Args) -> Result<()> {
             &[AdminSyncs, AdminDiagnose, AdminRetire],
         ),
         ("--key", args.key.is_some(), &[AdminRetire]),
-        ("--remove-outbox", args.remove_outbox, &[AdminRetire]),
-        ("--force", args.force, &[Sync, SelfUpdate]),
-        ("--check", args.check_only, &[SelfUpdate]),
-        ("--no-update-check", args.no_update_check, &[Sync]),
-        ("--yes", args.yes, &[Uninstall, AdminRetire]),
+        (
+            "--remove-outbox",
+            args.has(Flag::RemoveOutbox),
+            &[AdminRetire],
+        ),
+        ("--force", args.has(Flag::Force), &[Sync, SelfUpdate]),
+        ("--check", args.has(Flag::Check), &[SelfUpdate]),
+        ("--no-update-check", args.has(Flag::NoUpdateCheck), &[Sync]),
+        ("--yes", args.has(Flag::Yes), &[Uninstall, AdminRetire]),
         ("--config", args.config.is_some(), all_but_uninstall),
-        ("--keep-config", args.keep_config, all_but_uninstall),
+        (
+            "--keep-config",
+            args.has(Flag::KeepConfig),
+            all_but_uninstall,
+        ),
         ("--url", args.url.is_some(), all_but_uninstall),
         (
             "--claude-dir",
@@ -596,12 +689,12 @@ fn check_options(args: &Args) -> Result<()> {
     for (flag, is_given, commands) in given {
         if is_given && !commands.contains(&args.command) {
             if args.command == Uninstall {
-                bail!("{flag} has no effect with uninstall, which loads no settings");
+                return Err(CliError::SettingsWithUninstall { flag });
             }
-            bail!(
-                "{flag} has no effect with {}; run brainmaker --help",
-                name_of(args.command)
-            );
+            return Err(CliError::NoEffect {
+                flag,
+                command: name_of(args.command),
+            });
         }
     }
     Ok(())
@@ -641,8 +734,8 @@ mod tests {
     fn defaults_to_the_sync_command() {
         let args = run(&[]);
         assert_eq!(args.command, Command::Sync);
-        assert!(!args.force);
-        assert!(!args.quiet);
+        assert!(!args.has(Flag::Force));
+        assert!(!args.has(Flag::Quiet));
     }
 
     #[test]
@@ -656,41 +749,41 @@ mod tests {
             "https://x/y",
         ]);
         assert_eq!(args.command, Command::Status);
-        assert!(args.quiet);
+        assert!(args.has(Flag::Quiet));
         assert_eq!(args.dir, Some(PathBuf::from("/tmp/root")));
         assert_eq!(args.url.as_deref(), Some("https://x/y"));
     }
 
     #[test]
     fn parses_the_force_flag() {
-        assert!(run(&["sync", "--force"]).force);
+        assert!(run(&["sync", "--force"]).has(Flag::Force));
     }
 
     #[test]
     fn parses_the_self_update_command_and_its_flags() {
         let args = run(&["self-update", "--check"]);
         assert_eq!(args.command, Command::SelfUpdate);
-        assert!(args.check_only);
-        assert!(!args.no_update_check);
+        assert!(args.has(Flag::Check));
+        assert!(!args.has(Flag::NoUpdateCheck));
     }
 
     #[test]
     fn parses_the_no_update_check_flag() {
         let args = run(&["sync", "--no-update-check"]);
         assert_eq!(args.command, Command::Sync);
-        assert!(args.no_update_check);
+        assert!(args.has(Flag::NoUpdateCheck));
     }
 
     #[test]
     fn parses_the_uninstall_command_and_the_yes_flag() {
         let args = run(&["uninstall", "--claude-dir", "/tmp/claude"]);
         assert_eq!(args.command, Command::Uninstall);
-        assert!(!args.yes, "uninstall asks unless --yes is given");
+        assert!(!args.has(Flag::Yes), "uninstall asks unless --yes is given");
         assert_eq!(args.claude_dir, Some(PathBuf::from("/tmp/claude")));
         assert_eq!(args.agent_dir, None);
 
-        assert!(run(&["uninstall", "--yes"]).yes);
-        assert!(run(&["-y", "uninstall"]).yes);
+        assert!(run(&["uninstall", "--yes"]).has(Flag::Yes));
+        assert!(run(&["-y", "uninstall"]).has(Flag::Yes));
     }
 
     #[test]
@@ -704,7 +797,7 @@ mod tests {
             "https://x/y",
         ]);
         assert_eq!(args.command, Command::Push);
-        assert!(args.quiet);
+        assert!(args.has(Flag::Quiet));
         assert_eq!(args.dir, Some(PathBuf::from("/tmp/root")));
     }
 
@@ -724,7 +817,7 @@ mod tests {
 
         let args = run(&["admin", "status", "--json"]);
         assert_eq!(args.command, Command::AdminStatus);
-        assert!(args.json);
+        assert!(args.has(Flag::Json));
 
         let args = run(&["admin", "syncs", "gabriele", "--limit", "10", "--json"]);
         assert_eq!(args.command, Command::AdminSyncs);
@@ -742,7 +835,7 @@ mod tests {
         assert_eq!(args.command, Command::AdminDiagnose);
         assert_eq!(args.target.as_deref(), Some("gabriele"));
         assert_eq!(args.limit, Some(5));
-        assert!(args.json);
+        assert!(args.has(Flag::Json));
 
         let args = run(&["admin", "diagnose", "--client", "brainmaker-sync-old"]);
         assert_eq!(args.command, Command::AdminDiagnose);
@@ -773,7 +866,7 @@ mod tests {
         let args = run(&["admin", "retire", "gabriele"]);
         assert_eq!(args.command, Command::AdminRetire);
         assert_eq!(args.target.as_deref(), Some("gabriele"));
-        assert!(!args.remove_outbox && !args.yes);
+        assert!(!args.has(Flag::RemoveOutbox) && !args.has(Flag::Yes));
         assert_eq!(args.key, None);
 
         let args = run(&[
@@ -789,7 +882,7 @@ mod tests {
         assert_eq!(args.command, Command::AdminRetire);
         assert_eq!(args.client.as_deref(), Some("brainmaker-sync-old"));
         assert_eq!(args.target, None);
-        assert!(args.remove_outbox && args.yes);
+        assert!(args.has(Flag::RemoveOutbox) && args.has(Flag::Yes));
         assert_eq!(args.key, Some(PathBuf::from("keys/removal.key")));
 
         for (items, needle) in [
@@ -964,7 +1057,7 @@ mod tests {
     fn parses_the_provisioning_flags() {
         let args = run(&["sync", "--config", "/tmp/brainmaker.env", "--keep-config"]);
         assert_eq!(args.config, Some(PathBuf::from("/tmp/brainmaker.env")));
-        assert!(args.keep_config);
+        assert!(args.has(Flag::KeepConfig));
     }
 
     #[test]
@@ -1042,7 +1135,7 @@ mod tests {
     #[test]
     fn accepts_a_switch_that_is_given_twice() {
         // A repeated switch has one meaning, so it stays valid.
-        assert!(run(&["sync", "--quiet", "-q"]).quiet);
+        assert!(run(&["sync", "--quiet", "-q"]).has(Flag::Quiet));
     }
 
     #[test]
@@ -1071,8 +1164,8 @@ mod tests {
 
     #[test]
     fn the_default_command_takes_the_sync_options() {
-        assert!(run(&["--force"]).force);
-        assert!(run(&["--no-update-check"]).no_update_check);
+        assert!(run(&["--force"]).has(Flag::Force));
+        assert!(run(&["--no-update-check"]).has(Flag::NoUpdateCheck));
 
         let error = parse(["--check"]).unwrap_err().to_string();
         assert!(error.contains("--check has no effect with sync"), "{error}");
@@ -1086,8 +1179,8 @@ mod tests {
         // program name, and /opt/bm is the root.
         let args = run(&["--dir", "/opt/bm", "sync", "--quiet", "--no-update-check"]);
         assert_eq!(args.command, Command::Sync);
-        assert!(args.quiet);
-        assert!(args.no_update_check);
+        assert!(args.has(Flag::Quiet));
+        assert!(args.has(Flag::NoUpdateCheck));
         assert_eq!(args.dir, Some(PathBuf::from("/opt/bm")));
 
         let args = run(&["--dir", "/opt/bm", "session-context"]);
@@ -1096,7 +1189,7 @@ mod tests {
 
         let args = run(&["--dir", "/opt/bm", "self-update", "--quiet"]);
         assert_eq!(args.command, Command::SelfUpdate);
-        assert!(args.quiet);
+        assert!(args.has(Flag::Quiet));
         assert_eq!(args.dir, Some(PathBuf::from("/opt/bm")));
 
         let args = run(&["--dir", "/opt/bm", "unlink"]);

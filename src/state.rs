@@ -6,8 +6,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::files::{FileContext, FileError};
+
+/// A state file that could not be written.
+#[derive(Debug, Error)]
+pub enum StateError {
+    #[error("the state file path has no parent directory")]
+    NoParent,
+    #[error("cannot serialize the state")]
+    Serialize(#[source] serde_json::Error),
+    #[error(transparent)]
+    File(#[from] FileError),
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
@@ -48,33 +61,28 @@ pub fn read(path: &Path) -> Option<State> {
     serde_json::from_str(&text).ok()
 }
 
-/// The temporary file that [`write`] renames over `path`.
+/// The temporary file that [`write()`] renames over `path`.
 pub fn temporary_path(path: &Path) -> PathBuf {
     path.with_extension("json.tmp")
 }
 
 /// Writes the state file through a temporary file and a rename, so that a
 /// crash never leaves a half-written state file.
-pub fn write(path: &Path, state: &State) -> Result<()> {
-    let parent = path
-        .parent()
-        .context("the state file path has no parent directory")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+pub fn write(path: &Path, state: &State) -> Result<(), StateError> {
+    let parent = path.parent().ok_or(StateError::NoParent)?;
+    fs::create_dir_all(parent).at("create the directory", parent)?;
 
     let temp = temporary_path(path);
-    let text = serde_json::to_string_pretty(state).context("cannot serialize the state")?;
-    fs::write(&temp, text).with_context(|| format!("cannot write {}", temp.display()))?;
-    fs::rename(&temp, path)
-        .with_context(|| format!("cannot rename {} to {}", temp.display(), path.display()))?;
+    let text = serde_json::to_string_pretty(state).map_err(StateError::Serialize)?;
+    fs::write(&temp, text).at("write", &temp)?;
+    fs::rename(&temp, path).between("rename", &temp, path)?;
     Ok(())
 }
 
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]
@@ -134,11 +142,11 @@ mod tests {
         let dir = crate::testutil::temp_dir("state-sequence");
         let path = dir.join("state.json");
 
-        let state = State::with_sequence("a1b2c3d4", Some(1760000000));
+        let state = State::with_sequence("a1b2c3d4", Some(1_760_000_000));
         write(&path, &state).unwrap();
 
         let read_back = read(&path).expect("the state file parses");
-        assert_eq!(read_back.sequence, Some(1760000000));
+        assert_eq!(read_back.sequence, Some(1_760_000_000));
         assert_eq!(read_back, state);
 
         fs::remove_dir_all(&dir).unwrap();

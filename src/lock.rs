@@ -17,7 +17,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use crate::files::{FileContext, FileError};
 
 /// How often a waiting run asks for the lock again.
 const POLL: Duration = Duration::from_millis(200);
@@ -25,29 +25,38 @@ const POLL: Duration = Duration::from_millis(200);
 /// A held lock. Dropping the value releases it.
 #[derive(Debug)]
 pub struct RunLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough. A child process that another thread
+        // starts holds a copy of every open file until it runs its program,
+        // and the lock stays while any copy is open. An error changes nothing:
+        // the close that follows releases the lock too.
+        let _ = self.file.unlock();
+    }
 }
 
 /// Takes the lock at `path`, and waits up to `wait` for another run to
 /// release it.
 ///
 /// Returns `None` when another run still holds the lock after `wait`.
-pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>> {
+pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>, FileError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create the directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).at("create the directory", parent)?;
     }
     let file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
         .open(path)
-        .with_context(|| format!("cannot open the lock file {}", path.display()))?;
+        .at("open the lock file", path)?;
 
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Some(RunLock { _file: file })),
+            Ok(()) => return Ok(Some(RunLock { file })),
             Err(TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
                     return Ok(None);
@@ -55,7 +64,7 @@ pub fn acquire(path: &Path, wait: Duration) -> Result<Option<RunLock>> {
                 std::thread::sleep(POLL);
             }
             Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("cannot lock {}", path.display()));
+                return Err(error).at("lock", path);
             }
         }
     }
@@ -132,6 +141,21 @@ mod tests {
         assert!(path.is_file(), "the lock file exists at {}", path.display());
 
         drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_copy_of_its_handle_is_open() {
+        // A child process holds such a copy between its fork and its exec.
+        let dir = temp_dir("lock-copied");
+        let path = dir.join("lock");
+        let held = acquire(&path, Duration::ZERO).unwrap().unwrap();
+        let copy = held.file.try_clone().unwrap();
+
+        drop(held);
+
+        assert!(acquire(&path, Duration::ZERO).unwrap().is_some());
+        drop(copy);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
