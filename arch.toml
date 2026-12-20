@@ -1,0 +1,9 @@
+[arch]
+version = "0.2.0"
+commit = "b24554deae88e4440ab8a1525d886d1d16784f39"
+
+[project]
+name = "brainmaker"
+type = "cli"
+languages = ["rust", "shell"]
+doc_tier = "service"
