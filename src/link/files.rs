@@ -83,7 +83,9 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), LinkError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{temp_dir, write};
+    use super::super::fixtures::temp_dir;
+    #[cfg(unix)]
+    use super::super::fixtures::write;
     use super::super::program::command_prefix;
     use super::super::settings::write_settings;
     use super::*;

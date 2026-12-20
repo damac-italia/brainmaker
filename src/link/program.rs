@@ -144,6 +144,7 @@ pub fn command_prefix(program: &Path, root: Option<&Path>) -> Result<String, Lin
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::super::fixtures::{temp_dir, write};
     use super::*;
 
