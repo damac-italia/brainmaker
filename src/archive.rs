@@ -302,4 +302,95 @@ mod tests {
 
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Replaces `from` with `to`, of the same length, in each of the two
+    /// headers that the archive holds for an entry.
+    fn patch(archive: &Path, from: &[u8], to: &[u8]) {
+        assert_eq!(from.len(), to.len());
+        let mut bytes = fs::read(archive).unwrap();
+        let places: Vec<usize> = (0..=bytes.len() - from.len())
+            .filter(|&at| &bytes[at..at + from.len()] == from)
+            .collect();
+        assert_eq!(places.len(), 2, "the value is in the two headers alone");
+        for at in places {
+            bytes[at..at + to.len()].copy_from_slice(to);
+        }
+        fs::write(archive, bytes).unwrap();
+    }
+
+    #[test]
+    fn an_absolute_path_stays_inside_the_destination() {
+        let dir = temp_dir("extract-absolute");
+        let archive = dir.join("content.zip");
+        let outside = dir.join("outside.txt");
+        write_zip(
+            &archive,
+            &[
+                (outside.to_str().unwrap(), b"no"),
+                ("/rooted.txt", b"root"),
+                ("C:\\drive.txt", b"drive"),
+            ],
+        );
+
+        let dest = dir.join("out");
+        extract(&archive, &dest).unwrap();
+
+        assert!(!outside.exists(), "an entry left the destination");
+        assert_eq!(fs::read_to_string(dest.join("rooted.txt")).unwrap(), "root");
+        assert_eq!(fs::read_to_string(dest.join("drive.txt")).unwrap(), "drive");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn skips_an_entry_with_a_drive_letter_inside_its_path() {
+        // On Windows, a join with `C:` replaces the path before it.
+        let dir = temp_dir("extract-inner-drive");
+        let archive = dir.join("content.zip");
+        write_zip(
+            &archive,
+            &[("sub/C:escaped.txt", b"no"), ("safe.txt", b"yes")],
+        );
+
+        let dest = dir.join("out");
+        let stats = extract(&archive, &dest).unwrap();
+
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.skipped, 1);
+        assert!(dest.join("safe.txt").exists());
+        assert!(!dest.join("sub").exists());
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fails_on_an_entry_that_is_larger_than_it_declares() {
+        let dir = temp_dir("extract-declared-size");
+        let archive = dir.join("content.zip");
+        write_zip(&archive, &[("notes.md", &[b'x'; 1000])]);
+        patch(&archive, &1000u32.to_le_bytes(), &10u32.to_le_bytes());
+
+        let error = extract(&archive, &dir.join("out")).unwrap_err();
+
+        let text = format!("{error:#}");
+        assert!(text.contains("cannot write"), "got {text}");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_of_two_entries_with_one_name_is_extracted() {
+        let dir = temp_dir("extract-duplicate");
+        let archive = dir.join("content.zip");
+        write_zip(&archive, &[("one.txt", b"first"), ("two.txt", b"last")]);
+        patch(&archive, b"two.txt", b"one.txt");
+
+        let dest = dir.join("out");
+        let stats = extract(&archive, &dest).unwrap();
+
+        assert_eq!(stats.files, 1);
+        assert_eq!(fs::read_to_string(dest.join("one.txt")).unwrap(), "last");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
