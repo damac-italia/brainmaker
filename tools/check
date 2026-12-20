@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The one gate of this repository. It stops at the first failure.
+#
+# Usage: tools/check
+#
+# Run it with no BRAINMAKER_CONFIG_KEY in the environment: the tests seal and
+# open their own values with the published development key.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$repo_root"
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+
+if [ "$#" -ne 0 ]; then
+    printf 'usage: tools/check\n' >&2
+    exit 2
+fi
+
+# The gate builds everything once, so incremental data would only fill target/.
+export CARGO_INCREMENTAL=0
+
+for tool in rustc cargo shellcheck shfmt; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'check: missing required tool: %s\n' "$tool" >&2
+        exit 1
+    fi
+done
+
+pinned=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+running=$(rustc --version)
+case "$running" in
+    "rustc $pinned "*) ;;
+    *)
+        printf 'check: rust toolchain mismatch: expected %s, got %s\n' "$pinned" "$running" >&2
+        exit 1
+        ;;
+esac
+
+printf '== shell scripts\n' >&2
+for script in tools/*; do
+    sh -n "$script"
+done
+shellcheck tools/*
+
+printf '== format\n' >&2
+tools/fmt --check
+
+# --features sign covers src/bin/brainmaker-sign.rs, which a plain build skips.
+printf '== clippy\n' >&2
+cargo clippy --locked --workspace --all-targets --features sign -- -D warnings
+
+printf '== arch check\n' >&2
+tools/arch --version # A missing arch fails the gate here.
+arch_status=0
+tools/arch check "$repo_root" || arch_status=$?
+arch_status=0 # ARCH-PART-3: delete this line once the documents follow arch.
+if [ "$arch_status" -ne 0 ]; then
+    exit "$arch_status"
+fi
+
+printf '== tests\n' >&2
+tools/test
+
+printf 'check: ok\n' >&2

@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Runs every test, or only the tests whose name contains the filter.
+#
+# Usage: tools/test [filter]
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd -- "$repo_root"
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+
+# --features sign covers src/bin/brainmaker-sign.rs, which a plain run skips.
+exec cargo test --locked --workspace --all-targets --features sign "$@"
