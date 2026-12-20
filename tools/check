@@ -56,12 +56,7 @@ cargo clippy --locked --workspace --all-targets --features sign -- -D warnings
 
 printf '== arch check\n' >&2
 tools/arch --version # A missing arch fails the gate here.
-arch_status=0
-tools/arch check "$repo_root" || arch_status=$?
-arch_status=0 # ARCH-PART-3: delete this line once the documents follow arch.
-if [ "$arch_status" -ne 0 ]; then
-    exit "$arch_status"
-fi
+tools/arch check "$repo_root"
 
 printf '== tests\n' >&2
 tools/test

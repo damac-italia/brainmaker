@@ -8,6 +8,7 @@ All notable changes to `brainmaker` are recorded here.
 - `sync` and `self-update` now release the run lock as soon as they finish, so a child process that still holds a copy of the file does not keep the lock.
 - Every dependency requirement is pinned to an exact version, with default features off and only the used features named, and `rust-toolchain.toml` pins Rust 1.96.1. `tools/check` is the one gate: it checks the shell scripts, formatting, clippy with `-D warnings`, the arch rules, and the tests.
 - GitHub now holds only the release workflow, which tests the code on all three systems, builds the release, and signs and publishes it only for a tag. The release notes come from this file, through `tools/release-notes`.
+- Reorganized the documentation to match `arch` with manual pages (`brainmaker(1)`, `brainmaker-sign(1)`, `brainmaker.env(5)`), numbered ADRs, symbol-based flow citations, and `arch check` enforced in `tools/check`.
 
 ## 0.1.10 (2026-10-07)
 

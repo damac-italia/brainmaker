@@ -7,3 +7,8 @@ name = "brainmaker"
 type = "cli"
 languages = ["rust", "shell"]
 doc_tier = "service"
+
+[[deviations]]
+rule = "rust-crates"
+adr = "ADR-0018"
+reason = "Use ureq (=3.5.2), ring, and zip for synchronous TLS HTTP, combined crypto, and deflate-only archive extraction."
