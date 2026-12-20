@@ -1,0 +1,94 @@
+# Zero-secret CI for brainmaker: runs tools/check only when a person starts it.
+# Never add repository secrets here: untrusted branches can edit this file.
+name: ci
+
+on:
+  workflow_dispatch:
+
+env:
+  # Keep in step with rust-toolchain.toml: tools/check fails when they differ.
+  RUST_VERSION: 1.96.1
+  RUST_SHA256: d29ccb1559a177c4e72291f6e5f629de7fe8885e7521ca47802627544b121e95
+
+defaults:
+  run:
+    shell: sh
+
+jobs:
+  check:
+    name: tools/check
+    # The image of this runner holds the packages and the toolchain below. Each
+    # install step checks first and installs only what is missing, so the job
+    # also works in a plain Debian image.
+    runs-on: arch-ci
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the missing system packages
+        run: |
+          set -eu
+          missing=""
+          for package in ca-certificates curl gcc git libc6-dev shellcheck shfmt xz-utils; do
+            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+            if [ "$status" != "install ok installed" ]; then
+              missing="$missing $package"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q
+            # shellcheck disable=SC2086 # one word for each package
+            apt-get install -y -q --no-install-recommends $missing
+          fi
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          set -eu
+          case "$(/opt/rust/bin/rustc --version 2>/dev/null || true)" in
+            "rustc $RUST_VERSION "*)
+              if [ -x /opt/rust/bin/cargo-clippy ] && [ -x /opt/rust/bin/rustfmt ]; then
+                printf 'ci: Rust %s is in the image\n' "$RUST_VERSION"
+                exit 0
+              fi
+              ;;
+          esac
+          work_directory=$(mktemp -d)
+          archive_name="rust-${RUST_VERSION}-x86_64-unknown-linux-gnu"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$work_directory/rust.tar.xz" \
+            "https://static.rust-lang.org/dist/${archive_name}.tar.xz"
+          printf '%s  %s\n' "$RUST_SHA256" "$work_directory/rust.tar.xz" | sha256sum -c -
+          tar -xJf "$work_directory/rust.tar.xz" -C "$work_directory"
+          "$work_directory/$archive_name/install.sh" --prefix=/opt/rust --disable-ldconfig \
+            --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview,clippy-preview
+          rm -rf "$work_directory"
+
+      # Build the arch CLI from the commit that arch.toml pins. Git verifies the
+      # commit by its hash. The clone uses the forge that this job runs on, over
+      # HTTPS with no token.
+      - name: Install the pinned arch CLI
+        env:
+          ARCH_GIT_URL: ${{ github.server_url }}/icmc/arch.git
+        run: |
+          set -eu
+          PATH="/opt/rust/bin:$PATH"
+          export PATH
+          arch_commit=$(sed -n '/^\[arch\]/,/^\[/s/^[[:space:]]*commit[[:space:]]*=[[:space:]]*"\([0-9a-f]\{40\}\)".*$/\1/p' arch.toml)
+          if [ "${#arch_commit}" -ne 40 ]; then
+            printf 'ci: arch.toml: [arch].commit must be one 40-character lowercase hex commit (run arch sync --source <arch-checkout>)\n' >&2
+            exit 1
+          fi
+          arch_root="${RUNNER_TEMP:-/tmp}/arch-cli"
+          rm -rf "$arch_root"
+          CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_TERMINAL_PROMPT=0 \
+            cargo install --locked --git "$ARCH_GIT_URL" --rev "$arch_commit" --root "$arch_root" arch
+
+      - name: Run the checks
+        run: |
+          set -eu
+          PATH="/opt/rust/bin:$PATH"
+          export PATH
+          ARCH_BIN="${RUNNER_TEMP:-/tmp}/arch-cli/bin/arch" tools/check
