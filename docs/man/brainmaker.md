@@ -113,7 +113,7 @@ Before it writes anything, `link` asks the issuer for an `outbox:read` token and
 }
 ```
 
-The context carries these files from the content directory, in this order, each capped on its own so that one growing file cannot crowd out the rest. A missing or empty file is skipped, and a cut is announced in the text with the path to read for the rest. The full context is also capped at 64 KiB with the same kind of cut notice.
+The context opens with a header that names the content directory, then `The outbox` section, then these files from the content directory, in this order. The outbox section stands before the files because a cut takes the end of the text, so a large briefing cannot remove it. Each file is capped on its own so that one growing file cannot crowd out the rest. A missing or empty file is skipped, and a cut is announced in the text with the path to read for the rest. The full context is also capped at 64 KiB with the same kind of cut notice.
 
 | File | Cap |
 |---|---|
@@ -122,7 +122,11 @@ The context carries these files from the content directory, in this order, each 
 | `agent-memory/OPEN-THREADS.md` | 8 KiB |
 | `agent-memory/PREFERENCES.md` | 8 KiB |
 
-After the files, the context carries one more section, `The outbox`, from local files only: the operator name in `operator`, or a line that says the server named none; the path of the outbox, where Claude writes the end-of-session note; and the count of notes that wait and that were rejected, noting that each rejected note sits in `outbox/rejected/` beside a `.reason.txt` file.
+`The outbox` section comes from local files only. It gives the operator name in `operator`, or says that the server named none; the path of the outbox, where Claude writes the end-of-session note; the count of notes that wait; and the count of notes that were rejected. It always holds the format of a note: its name, its frontmatter, the four words that `kind` takes (`fact`, `decision`, `anomaly`, and `question`), `domain`, and an example.
+
+When `outbox/rejected/` holds notes, the section opens with a part that counts them, names at most 5, newest first by modification time, each with the rule it breaks, and counts the others. It tells Claude to tell the operator first, write a corrected copy into `outbox/` under a valid name that no file there has, and only then remove the rejected note and its `.reason.txt`. Claude asks the operator before it removes an empty note, and does not open or copy a symbolic link. With no rejected note, the part is absent.
+
+The rule comes from a new check of the note, not from its `.reason.txt`. No text of a reason file or of a note enters the context, and a missing or damaged reason file changes nothing. The context shows a note's name only when the name is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`; any other name is only counted. A note that passes every check on this machine is described as one that the server probably refused.
 
 With no content, or with every file empty, the command prints `{}` and the session is unchanged. The command always prints, even under `--quiet`, because the hook reads its standard output. `link` registers the command; it is not meant to be run by hand.
 

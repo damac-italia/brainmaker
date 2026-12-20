@@ -207,6 +207,21 @@ fn check(name: &str, path: &Path, now: SystemTime) -> Checked {
             return Checked::Refused(Rule::Unreadable, format!("cannot read the file: {error}"));
         }
     };
+    let modified = meta.modified().unwrap_or(now);
+    // A time in the future also waits: its age is not known.
+    let settled = now
+        .duration_since(modified)
+        .is_ok_and(|age| age >= SETTLE_TIME);
+    // Only a regular file waits. Any other entry is refused at once.
+    if meta.is_file() && !settled {
+        return Checked::Settling;
+    }
+    inspect(name, path, &meta, modified)
+}
+
+/// Applies every check except the wait to the entry that `meta` describes,
+/// which the caller read without following a link.
+fn inspect(name: &str, path: &Path, meta: &fs::Metadata, modified: SystemTime) -> Checked {
     if meta.file_type().is_symlink() {
         return Checked::Refused(
             Rule::Symlink,
@@ -219,18 +234,10 @@ fn check(name: &str, path: &Path, now: SystemTime) -> Checked {
             "the entry is not a regular file".to_string(),
         );
     }
-    let modified = meta.modified().unwrap_or(now);
-    // A time in the future also waits: its age is not known.
-    let settled = now
-        .duration_since(modified)
-        .is_ok_and(|age| age >= SETTLE_TIME);
-    if !settled {
-        return Checked::Settling;
-    }
     if let Err(reason) = validate_name(name) {
         return Checked::Refused(Rule::Name, reason);
     }
-    let bytes = match read_capped(path, &meta) {
+    let bytes = match read_capped(path, meta) {
         Ok(Capped::Bytes(bytes)) => bytes,
         Ok(Capped::TooLarge) => {
             return Checked::Refused(
@@ -250,6 +257,39 @@ fn check(name: &str, path: &Path, now: SystemTime) -> Checked {
             note,
         }),
         Err(broken) => Checked::Refused(broken.rule, broken.reason),
+    }
+}
+
+/// What the checks here say now about a note in `rejected/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The note holds nothing but white space.
+    Empty,
+    /// The note breaks this rule.
+    Broken(Rule),
+    /// The note passes every check here, so the server refused it, or someone
+    /// corrected it in place.
+    Unknown,
+}
+
+/// Checks a rejected note again, and reads nothing of its reason file.
+///
+/// The reason is text that can quote the note or the server, and the file can
+/// be missing. The note itself gives the same answer as a word.
+pub fn fault(name: &str, path: &Path) -> Fault {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Fault::Broken(Rule::Unreadable);
+    };
+    if meta.is_file()
+        && let Ok(Capped::Bytes(bytes)) = read_capped(path, &meta)
+        && bytes.trim_ascii().is_empty()
+    {
+        return Fault::Empty;
+    }
+    match inspect(name, path, &meta, UNIX_EPOCH) {
+        Checked::Ready(_) => Fault::Unknown,
+        Checked::Refused(rule, _) => Fault::Broken(rule),
+        Checked::Settling | Checked::Gone => Fault::Broken(Rule::Unreadable),
     }
 }
 
@@ -747,5 +787,76 @@ mod tests {
         assert_eq!(received_month(&stored("../../etc")), "unknown");
         assert_eq!(received_month(&stored("2026/09")), "unknown");
         assert_eq!(received_month("not json"), "unknown");
+    }
+
+    #[test]
+    fn a_corrected_note_goes_back_under_the_name_it_had() {
+        let server = server_with(
+            write_token(),
+            vec![
+                Route::post(
+                    "/outbox/2026-09-30-a.md",
+                    stored("2026-10-01T00:30:00+02:00"),
+                )
+                .status(201),
+            ],
+        );
+        let (dir, config) = config_for(&server, "outbox-corrected");
+        let name = "2026-09-30-a.md";
+        let bad: &[u8] = b"---\ndomain: billing\n---\n\n# Broken\n";
+        write_note(&config, name, bad, old());
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(pushed.rejected.len(), 1, "got {:?}", pushed.rejected);
+        assert_eq!(pushed.rejected[0].rule, Rule::Kind);
+        let rejected_note = config.rejected_dir().join(name);
+        let reason_file = config.rejected_dir().join(format!("{name}.reason.txt"));
+        assert!(rejected_note.is_file());
+        assert!(reason_file.is_file());
+
+        let corrected: &[u8] = b"---\nkind: fact\ndomain: billing\n---\n\n# Corrected\n";
+        write_note(&config, name, corrected, Duration::from_secs(5));
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(pushed.settling, 1);
+        assert!(pushed.sent.is_empty());
+        assert!(server.received().is_empty(), "a settling note asks nothing");
+
+        let path = config.outbox_dir().join(name);
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - old()).unwrap();
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(
+            pushed.sent,
+            vec![config.sent_dir().join("2026-10").join(name)]
+        );
+        let posts: Vec<_> = server
+            .received()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/outbox/"))
+            .collect();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].path, "/outbox/2026-09-30-a.md");
+        assert_eq!(posts[0].body.as_slice(), corrected);
+        assert_eq!(fs::read(&rejected_note).unwrap().as_slice(), bad);
+        assert!(reason_file.is_file());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fault_on_a_fresh_regular_file_gives_the_rule_at_once() {
+        let dir = temp_dir("outbox-fault-fresh");
+        let name = "2026-09-30-a.md";
+        let path = dir.join(name);
+        fs::write(&path, b"---\ndomain: billing\n---\n").unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now()).unwrap();
+
+        assert_eq!(fault(name, &path), Fault::Broken(Rule::Kind));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

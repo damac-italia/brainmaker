@@ -11,7 +11,7 @@ use crate::files::FileContext;
 use crate::remote;
 
 /// Longest `domain`, and longest operator name.
-pub(super) const MAX_NAME_LEN: usize = 32;
+pub const MAX_NAME_LEN: usize = 32;
 
 /// What `whoami` changed in the `operator` file.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use crate::config::Config;
 
@@ -63,6 +64,27 @@ pub(super) fn notes_in(dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     found.sort();
     found
+}
+
+/// The notes in `rejected/` with their paths, the one that changed last first.
+/// The reason files beside them are not notes.
+pub fn rejected_notes(config: &Config) -> Vec<(String, PathBuf)> {
+    let mut notes: Vec<_> = notes_in(&config.rejected_dir())
+        .into_iter()
+        .map(|(name, path)| {
+            // The time of a link itself, never of the file it names.
+            let modified = fs::symlink_metadata(&path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (modified, name, path)
+        })
+        .collect();
+    notes.sort();
+    notes
+        .into_iter()
+        .rev()
+        .map(|(_, name, path)| (name, path))
+        .collect()
 }
 
 /// How many entries directly in the outbox push does not read as a note: a
@@ -134,6 +156,8 @@ pub fn report_headers(config: &Config) -> Vec<(&'static str, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::outbox::fixtures::{NOTE, old, write_note};
     use crate::testutil::temp_dir;
@@ -194,6 +218,45 @@ mod tests {
         let headers = report_headers(&config);
         assert_eq!(headers[1], (HEADER_CONTENT, "a377aa94".to_string()));
         assert_eq!(headers[2], (HEADER_OUTBOX, "1".to_string()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejected_notes_are_newest_first_without_reason_files_or_directories() {
+        let dir = temp_dir("outbox-rejected-order");
+        let config = Config::for_test(&dir, "http://127.0.0.1:9");
+        assert!(
+            rejected_notes(&config).is_empty(),
+            "a missing rejected directory holds none"
+        );
+
+        fs::create_dir_all(config.rejected_dir()).unwrap();
+        let write = |name: &str, seconds: u64| {
+            let path = config.rejected_dir().join(name);
+            fs::write(&path, "note").unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+            path
+        };
+        let older = write("2026-01-01-z.md", 100);
+        let newest = write("2026-01-01-m.md", 300);
+        let newer = write("2026-01-01-a.md", 200);
+        fs::write(
+            config.rejected_dir().join("2026-01-01-n.md.reason.txt"),
+            "why",
+        )
+        .unwrap();
+        fs::create_dir_all(config.rejected_dir().join("2026-01-01-dir.md")).unwrap();
+
+        assert_eq!(
+            rejected_notes(&config),
+            vec![
+                ("2026-01-01-m.md".to_string(), newest),
+                ("2026-01-01-a.md".to_string(), newer),
+                ("2026-01-01-z.md".to_string(), older),
+            ]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -105,6 +105,7 @@ for the rest of its lifetime, which the server sets to 10 minutes.
 | Provisioning file to the store | `KEY=VALUE` text | Size cap, key character set, TLS rule on both URLs, all-or-none credential check, character rule on both credential values, route rule on all ten routes. All run before the store is written, so a file that fails leaves the previous store and the file in place. |
 | Disk to the network | The notes in `outbox/` | Regular file only, read with `symlink_metadata`, never through a symbolic link, and the opened file must match the checked file; note-name rule; 64 KiB cap; UTF-8 with no NUL and no byte-order mark; frontmatter rules; 60 seconds with no change; one run at a time under `.outbox.lock`. A file that fails moves to `rejected/`, and nothing of its name or text is sent. The diagnostic report counts it and names the broken rule as one word. |
 | Disk to the network | The run log and machine state in the diagnostic report | The log must be a regular file and no symbolic link. Each line is parsed into a typed event, and a line of another shape or longer than 512 bytes is skipped. Every word must be in its fixed list, and every number, content hash, version, and time must pass its rule. The report is written from checked values, never from raw file bytes. At most 200 lines and 64 KiB per report, one report in 30 minutes, one run at a time under `.diagnostics.lock`. |
+| Disk to Claude | The file names in `outbox/rejected/` that the session context carries | At most 5 notes, newest first by modification time; a name is shown only when it is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`, and any other name is only counted; the rule beside each name comes from a new check of the note, never from `<name>.reason.txt`, so no text of the reason file or of the note enters the context, and a missing or damaged reason file changes nothing. The context tells Claude to tell the operator first, write a corrected copy into `outbox/` under a valid name, and only then remove the rejected note and its `.reason.txt`, to ask the operator before removing an empty note, and not to open or copy a symbolic link. |
 | Content API to disk | The operator name from `whoami` | Written only when it matches `^[a-z0-9][a-z0-9-]{0,31}$`, as the name and one line feed |
 | Content API to disk | The answer to a note | The month for `sent/` must read `YYYY-MM`, or the note goes to `sent/unknown/`. The reason for `rejected/` loses every control character. |
 | Server text to the terminal | An error message | Collapsed onto one line, cut at 200 characters, and stripped of every control character and every character that changes text direction |
@@ -443,6 +444,12 @@ strictly a convenience for Claude (any malformed file reads as absent). Second,
 only notes accepted or already held by the server move to `sent/`; notes that
 fail local validation never leave the machine, and `uninstall` preserves
 `outbox/` because unsent notes exist nowhere else.
+
+The session context leaves out the reason text because a reason file can quote
+the note or the server, and the context reaches Claude as instructions. A plain
+name there is still chosen by whoever wrote the note, and Claude reads the
+rejected note itself when it corrects it, so the context tells Claude to treat
+the name, the note, and its reason file as data.
 
 ### The diagnostic report
 
