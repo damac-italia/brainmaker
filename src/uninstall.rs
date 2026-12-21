@@ -113,9 +113,9 @@ pub enum Notes {
 ///
 /// `agents` names the `LaunchAgent` location, when this run removes one.
 pub fn question(root: &Path, claude: &Path, agents: Option<&Agents>) -> String {
-    let agent = agents
-        .map(|agents| format!("  - the hourly LaunchAgent {}\n", agents.plist().display()))
-        .unwrap_or_default();
+    let agent = agents.map_or_default(|agents| {
+        format!("  - the hourly LaunchAgent {}\n", agents.plist().display())
+    });
     format!(
         "\
 This removes brainmaker from this machine:
@@ -547,7 +547,7 @@ mod tests {
         let report = uninstall(&layout, &claude, None, Notes::Keep, &quiet).unwrap();
 
         assert!(report.unrecognised);
-        assert!(report.removed.is_empty());
+        assert_eq!(report.removed, Vec::<PathBuf>::new());
         assert!(root.join("content").join("post.md").is_file());
         assert!(root.join("state.json").is_file());
         assert!(root.join("confidential").join("config.enc").is_file());
@@ -789,7 +789,7 @@ mod tests {
         let second = uninstall(&layout, &claude, None, Notes::Keep, &log).unwrap();
 
         assert!(!second.bridge.changed());
-        assert!(second.removed.is_empty());
+        assert_eq!(second.removed, Vec::<PathBuf>::new());
         assert!(!second.root_removed && !second.unrecognised);
         assert!(
             lines

@@ -2,6 +2,12 @@
 
 All notable changes to `brainmaker` are recorded here.
 
+## Unreleased
+
+- `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
+- The repository follows arch 0.2.2, whose managed `clippy.toml` sets `msrv = "1.100"`.
+- Test assertions and two notices now use the forms that clippy 1.100 asks for. No command, option, output, or exit code changed.
+
 ## 0.1.11 (2026-12-20)
 
 - At the start of a session, `session-context` now tells Claude about rejected notes in the outbox: tell the operator first, then correct each note. It names at most five, each with the rule it breaks, and also says how to write a valid note.

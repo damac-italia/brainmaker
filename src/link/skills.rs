@@ -172,7 +172,7 @@ mod tests {
         // A second run changes nothing.
         let mut second = Report::default();
         link_skills(&content, &claude, &mut second).unwrap();
-        assert!(second.linked.is_empty());
+        assert_eq!(second.linked, Vec::<String>::new());
         assert_eq!(second.unchanged.len(), 2);
         fs::remove_dir_all(&base).ok();
     }
@@ -190,7 +190,7 @@ mod tests {
 
         let mut report = Report::default();
         link_skills(&content, &claude, &mut report).unwrap();
-        assert!(report.linked.is_empty());
+        assert_eq!(report.linked, Vec::<String>::new());
         assert_eq!(report.skipped.len(), 1);
         assert_eq!(
             fs::read_to_string(claude.join("skills").join("query").join("SKILL.md")).unwrap(),

@@ -438,7 +438,7 @@ mod tests {
         let config = Config::for_test(&base, &server.base());
 
         assert!(!collects_without_sending(&config).unwrap());
-        assert!(scopes_asked(&server).is_empty());
+        assert_eq!(scopes_asked(&server), Vec::<String>::new());
         fs::remove_dir_all(&base).ok();
     }
 

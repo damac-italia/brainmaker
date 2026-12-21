@@ -366,9 +366,7 @@ fn received_month(body: &str) -> String {
 
 /// The notice for a status that keeps the note.
 fn refusal(status: u16, body: &str) -> String {
-    let message = remote::message_from_body(body)
-        .map(|message| format!(": {message}"))
-        .unwrap_or_default();
+    let message = remote::message_from_body(body).map_or_default(|message| format!(": {message}"));
     match status {
         401 => format!("the server refused the token with HTTP 401{message}"),
         403 => format!("the server refused the note with HTTP 403{message}"),
@@ -565,7 +563,7 @@ mod tests {
 
         let pushed = push(&config, &quiet).unwrap();
 
-        assert!(pushed.sent.is_empty());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
         assert_eq!(pushed.rejected.len(), 2);
         let reason =
             fs::read_to_string(config.rejected_dir().join("2026-09-30-a.md.reason.txt")).unwrap();
@@ -659,7 +657,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert_eq!(pushed.settling, 1);
-        assert!(server.received().is_empty());
+        assert_eq!(server.received(), Vec::<crate::testutil::Received>::new());
         assert!(config.outbox_dir().join("2026-09-30-a.md").is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -761,7 +759,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert!(pushed.busy);
-        assert!(server.received().is_empty());
+        assert_eq!(server.received(), Vec::<crate::testutil::Received>::new());
         assert_eq!(counts(&config).waiting, 1);
         drop(held);
         fs::remove_dir_all(&dir).unwrap();
@@ -821,7 +819,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert_eq!(pushed.settling, 1);
-        assert!(pushed.sent.is_empty());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
         assert!(server.received().is_empty(), "a settling note asks nothing");
 
         let path = config.outbox_dir().join(name);

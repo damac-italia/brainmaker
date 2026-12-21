@@ -412,7 +412,7 @@ mod tests {
         let bare = Config::for_test(&dir, &server.base());
         assert_eq!(send(&bare), Sent::NoToken);
 
-        assert!(server.received().is_empty());
+        assert_eq!(server.received(), Vec::<crate::testutil::Received>::new());
         assert!(read_record(&config).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -428,7 +428,7 @@ mod tests {
 
         assert_eq!(send(&config), Sent::Busy);
 
-        assert!(reports(&server).is_empty());
+        assert_eq!(reports(&server), Vec::<serde_json::Value>::new());
         drop(held);
         assert_eq!(send(&config), Sent::Stored(1));
         fs::remove_dir_all(&dir).unwrap();

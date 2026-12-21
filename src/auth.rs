@@ -753,7 +753,7 @@ mod tests {
         let config = Config::for_test(&dir, &server.base());
 
         assert!(!grants(&config, SCOPE_OUTBOX_READ).unwrap());
-        assert!(server.requests().is_empty());
+        assert_eq!(server.requests(), Vec::<(String, String, String)>::new());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
