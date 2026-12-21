@@ -66,12 +66,16 @@ jobs:
             --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview,clippy-preview
           rm -rf "$work_directory"
 
-      # Build the arch CLI from the commit that arch.toml pins. Git verifies the
-      # commit by its hash. The clone uses the forge that this job runs on, over
-      # HTTPS with no token.
+      # The arch CLI for the commit that arch.toml pins: the image's copy when it
+      # has that commit, else a build. Git verifies the commit by its hash. The
+      # forge asks for a sign-in even for a public repository, so git fetches with
+      # the job's own token, which expires with the job. Only git gets the token,
+      # through its environment: no file holds it, and cargo and the build scripts
+      # never see it.
       - name: Install the pinned arch CLI
         env:
           ARCH_GIT_URL: ${{ github.server_url }}/icmc/arch.git
+          JOB_TOKEN: ${{ github.token }}
         run: |
           set -eu
           PATH="/opt/rust/bin:$PATH"
@@ -82,9 +86,24 @@ jobs:
             exit 1
           fi
           arch_root="${RUNNER_TEMP:-/tmp}/arch-cli"
-          rm -rf "$arch_root"
-          CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_TERMINAL_PROMPT=0 \
-            cargo install --locked --git "$ARCH_GIT_URL" --rev "$arch_commit" --root "$arch_root" arch
+          arch_source="${RUNNER_TEMP:-/tmp}/arch-source"
+          rm -rf "$arch_root" "$arch_source"
+          prebuilt="/opt/arch-ci/arch/$arch_commit/bin/arch"
+          if [ -x "$prebuilt" ]; then
+            mkdir -p "$arch_root/bin"
+            ln -s "$prebuilt" "$arch_root/bin/arch"
+            printf 'ci: arch %s is in the image\n' "$arch_commit"
+            exit 0
+          fi
+          basic=$(printf 'x-access-token:%s' "$JOB_TOKEN" | base64 | tr -d '\n')
+          unset JOB_TOKEN
+          git init -q "$arch_source"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: basic $basic" GIT_TERMINAL_PROMPT=0 \
+            git -C "$arch_source" fetch -q --depth 1 "$ARCH_GIT_URL" "$arch_commit"
+          git -C "$arch_source" checkout -q --detach FETCH_HEAD
+          cargo install --locked --path "$arch_source" --root "$arch_root"
+          rm -rf "$arch_source"
 
       - name: Run the checks
         run: |
