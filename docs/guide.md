@@ -2,7 +2,7 @@
 title = "Operator guide"
 kind = "guide"
 aliases = ["guide", "operator", "admin", "sync", "outbox", "uninstall", "retire", "link"]
-verified = 2026-12-20
+verified = 2026-12-21
 related = ["INDEX.md", "releasing.md", "server-api.md", "man/brainmaker.md", "man/brainmaker.env.md", "flow.md", "security.md"]
 +++
 
@@ -70,9 +70,9 @@ still starts.
 ## First run and provisioning
 
 `brainmaker` needs a provisioning file before it can reach a server. Your
-administrator issues it. The build needs Rust 1.96 or later, which `Cargo.toml`
-declares as `rust-version`. The file `rust-toolchain.toml` pins the compiler to
-1.96.1.
+administrator issues it. The build needs Rust 1.100 or later, which
+`Cargo.toml` declares as `rust-version`. The file `rust-toolchain.toml` pins
+the compiler to 1.100.1.
 
 ```bash
 cargo install --path .
