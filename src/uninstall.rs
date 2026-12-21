@@ -113,9 +113,9 @@ pub enum Notes {
 ///
 /// `agents` names the `LaunchAgent` location, when this run removes one.
 pub fn question(root: &Path, claude: &Path, agents: Option<&Agents>) -> String {
-    let agent = agents
-        .map(|agents| format!("  - the hourly LaunchAgent {}\n", agents.plist().display()))
-        .unwrap_or_default();
+    let agent = agents.map_or_default(|agents| {
+        format!("  - the hourly LaunchAgent {}\n", agents.plist().display())
+    });
     format!(
         "\
 This removes brainmaker from this machine:

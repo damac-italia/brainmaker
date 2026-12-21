@@ -366,9 +366,7 @@ fn received_month(body: &str) -> String {
 
 /// The notice for a status that keeps the note.
 fn refusal(status: u16, body: &str) -> String {
-    let message = remote::message_from_body(body)
-        .map(|message| format!(": {message}"))
-        .unwrap_or_default();
+    let message = remote::message_from_body(body).map_or_default(|message| format!(": {message}"));
     match status {
         401 => format!("the server refused the token with HTTP 401{message}"),
         403 => format!("the server refused the note with HTTP 403{message}"),
