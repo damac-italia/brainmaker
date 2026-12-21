@@ -2,7 +2,7 @@
 name = "brainmaker"
 version = "0.1.11"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 description = "Keeps ~/.brainmaker/content in step with the content API"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/damac-italia/brainmaker"
