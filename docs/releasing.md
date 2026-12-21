@@ -2,7 +2,7 @@
 title = "Building and releasing"
 kind = "guide"
 aliases = ["releasing", "release", "build", "signing", "keys", "contributing", "ci"]
-verified = 2026-12-20
+verified = 2026-12-21
 related = ["INDEX.md", "guide.md", "man/brainmaker-sign.md", "server-api.md", "security.md", "adr/0019-forgejo-development-and-github-only-releases.md"]
 +++
 
@@ -14,8 +14,8 @@ publishes a release.
 
 ## Build and test locally
 
-The compiler is pinned to 1.96.1 in `rust-toolchain.toml`; `rust-version` is
-1.96. Every requirement in `Cargo.toml` is an exact `=` pin with the default
+The compiler is pinned to 1.100.1 in `rust-toolchain.toml`; `rust-version` is
+1.100. Every requirement in `Cargo.toml` is an exact `=` pin with the default
 features off. The lint tables in `Cargo.toml` are `clippy::all` and
 `clippy::pedantic`. `arch.toml` and `arch.lock` name the version of the
 engineering standard `arch`, and `arch sync` writes `.editorconfig`,
@@ -29,7 +29,7 @@ tools/check
 `tools/check` is the one gate. It checks the toolchain pin, the shell scripts
 with `sh -n` and `shellcheck`, the format with `tools/fmt --check`, clippy
 with `--features sign` and warnings denied, the `arch` check, and the tests
-through `tools/test`. It needs `cargo` with Rust 1.96.1, `shellcheck`,
+through `tools/test`. It needs `cargo` with Rust 1.100.1, `shellcheck`,
 `shfmt`, and the `arch` program, from `ARCH_BIN`, from `PATH`, or built from
 a checkout in `/opt/arch` or `../arch`.
 

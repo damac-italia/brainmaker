@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn the_machine_id_is_stable_and_not_empty() {
         let first = machine_id();
-        assert!(!first.is_empty());
+        assert_ne!(first, "");
         assert_eq!(first, machine_id());
     }
 

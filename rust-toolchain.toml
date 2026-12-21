@@ -1,5 +1,5 @@
 # Toolchain used by tools/check, tools/test, and both workflows.
 [toolchain]
-channel = "1.96.1"
+channel = "1.100.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

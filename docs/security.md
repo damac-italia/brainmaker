@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-20
+verified = 2026-12-21
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -597,7 +597,7 @@ Every requirement in `Cargo.toml` is an exact `=` pin with
 workflow runs `cargo build --release --locked`, so every release builds the
 exact versions in `Cargo.lock`. Changing any direct or transitive crate version
 requires committing `Cargo.lock` and passing code review. `rust-toolchain.toml`
-pins Rust `1.96.1`, and `Cargo.toml` sets `rust-version = "1.96"`. The choice
+pins Rust `1.100.1`, and `Cargo.toml` sets `rust-version = "1.100"`. The choice
 of `ureq`, `ring`, and `zip` outside `arch`'s pilot crate list is declared in
 `arch.toml` under [ADR-0018](adr/0018-minimal-dependency-set-and-arch-crate-deviation.md).
 

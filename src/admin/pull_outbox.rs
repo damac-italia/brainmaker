@@ -487,7 +487,7 @@ mod tests {
         let first = inbox.join("2026-09-30-gabriele-2026-09-29-lezioni-firma.md");
         let second = inbox.join("2026-09-29-gabriele-2026-09-29-altro.md");
         assert_eq!(pulled.written, vec![first.clone(), second.clone()]);
-        assert!(pulled.failed.is_empty());
+        assert_eq!(pulled.failed, Vec::<(String, String)>::new());
         assert_eq!(pulled.acked, 2);
         let text = fs::read_to_string(&first).unwrap();
         assert!(text.contains("\nauthor: gabriele\n"), "{text}");

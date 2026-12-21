@@ -4,7 +4,7 @@ kind = "adr"
 status = "accepted"
 date = 2026-09-28
 aliases = ["adr-0013", "run-locks", "busy-root", "swap-recovery"]
-verified = 2026-12-20
+verified = 2026-12-21
 related = ["INDEX.md", "../architecture.md", "../flow.md", "0005-atomic-directory-swap-and-state-commit.md", "0014-outbox-push-inside-sync-and-upload-boundary.md"]
 +++
 
@@ -24,7 +24,7 @@ A run that finds the lock held waits up to 30 seconds. When the holder installed
 
 `sync` also restores content that a killed run stranded. When `sync` starts and finds `content/` missing and `.trash/` present, it takes the lock without waiting and renames `.trash/` to `content/`. If another run holds the lock, that run may be inside its own swap, so `sync` leaves `.trash/` alone.
 
-The lock is `File::try_lock` from the standard library, which is stable since Rust 1.89. `Cargo.toml` declares `rust-version = "1.96"`, and `rust-toolchain.toml` pins the compiler to 1.96.1. The lock is released explicitly when its holder drops it, because a child process that another thread starts keeps a copy of the open file for a moment, and the lock stayed with it.
+The lock is `File::try_lock` from the standard library, which is stable since Rust 1.89. `Cargo.toml` declares `rust-version = "1.100"`, and `rust-toolchain.toml` pins the compiler to 1.100.1. The lock is released explicitly when its holder drops it, because a child process that another thread starts keeps a copy of the open file for a moment, and the lock stayed with it.
 
 ## Consequences
 
