@@ -511,7 +511,7 @@ mod tests {
         let before = fs::read_to_string(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, config.run_log_file()).unwrap();
 
-        assert!(read_log(&config.run_log_file()).is_empty());
+        assert_eq!(read_log(&config.run_log_file()), Vec::<Event>::new());
         save_a_sync(&config, "a377aa94");
 
         assert_eq!(fs::read_to_string(&elsewhere).unwrap(), before);

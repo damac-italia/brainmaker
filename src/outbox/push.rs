@@ -563,7 +563,7 @@ mod tests {
 
         let pushed = push(&config, &quiet).unwrap();
 
-        assert!(pushed.sent.is_empty());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
         assert_eq!(pushed.rejected.len(), 2);
         let reason =
             fs::read_to_string(config.rejected_dir().join("2026-09-30-a.md.reason.txt")).unwrap();
@@ -657,7 +657,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert_eq!(pushed.settling, 1);
-        assert!(server.received().is_empty());
+        assert_eq!(server.received(), Vec::<crate::testutil::Received>::new());
         assert!(config.outbox_dir().join("2026-09-30-a.md").is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -759,7 +759,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert!(pushed.busy);
-        assert!(server.received().is_empty());
+        assert_eq!(server.received(), Vec::<crate::testutil::Received>::new());
         assert_eq!(counts(&config).waiting, 1);
         drop(held);
         fs::remove_dir_all(&dir).unwrap();
@@ -819,7 +819,7 @@ mod tests {
         let pushed = push(&config, &quiet).unwrap();
 
         assert_eq!(pushed.settling, 1);
-        assert!(pushed.sent.is_empty());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
         assert!(server.received().is_empty(), "a settling note asks nothing");
 
         let path = config.outbox_dir().join(name);
