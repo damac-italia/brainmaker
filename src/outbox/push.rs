@@ -46,7 +46,8 @@ pub struct Pushed {
     /// Notes left for the next run, because they changed in the last 60
     /// seconds.
     pub settling: usize,
-    /// Why the run stopped with notes still waiting, when it did.
+    /// Why the run stopped with notes still waiting, or the first file error
+    /// when a note could not be moved out of the outbox.
     pub stopped: Option<String>,
     /// The cause of that stop as a word, for the diagnostic report.
     pub failure: Option<Failure>,
@@ -70,13 +71,23 @@ struct Ready {
     name: String,
     path: PathBuf,
     modified: SystemTime,
+    meta: fs::Metadata,
     bytes: Vec<u8>,
     note: Note,
 }
 
+/// What is at the path of a note now, after its request.
+enum Now {
+    /// The file that was sent.
+    Sent,
+    /// Another file, or the same one with a change. It was not sent.
+    Changed,
+    Gone,
+}
+
 /// What the checks here decided about one file.
 enum Checked {
-    Ready(Ready),
+    Ready(Box<Ready>),
     /// Changed in the last 60 seconds.
     Settling,
     /// Broke this rule, for this reason.
@@ -90,7 +101,8 @@ enum Checked {
 /// No request leaves this function when no note is ready: an empty outbox
 /// asks the issuer for nothing. A failure of the server, or of the issuer,
 /// keeps every note that was not sent, and stops the run with a reason in
-/// [`Pushed::stopped`].
+/// [`Pushed::stopped`]. A file error on one note is kept in [`Pushed::stopped`]
+/// and does not stop the other notes.
 pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> {
     let mut pushed = Pushed::default();
     ensure_dir(config)?;
@@ -103,13 +115,17 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> 
     let mut ready = Vec::new();
     for (name, path) in notes_in(&config.outbox_dir()) {
         match check(&name, &path, now) {
-            Checked::Ready(note) => ready.push(note),
+            Checked::Ready(note) => ready.push(*note),
             Checked::Settling => pushed.settling += 1,
             Checked::Gone => {}
             Checked::Refused(rule, reason) => {
-                reject(config, &path, &name, &reason)?;
-                log(&format!("Rejected {name}: {reason}"));
-                pushed.rejected.push(Rejected { name, reason, rule });
+                reject(
+                    config,
+                    &path,
+                    Rejected { name, reason, rule },
+                    &mut pushed,
+                    log,
+                );
             }
         }
     }
@@ -153,29 +169,8 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> 
             }
         };
         match answer.status {
-            200 | 201 => {
-                let month = received_month(&answer.body);
-                let dest = move_unique(&note.path, &config.sent_dir().join(month), &note.name)?;
-                log(&format!(
-                    "Sent {} ({}, {}).",
-                    note.name, note.note.kind, note.note.domain
-                ));
-                pushed.sent.push(dest);
-            }
-            400 | 413 => {
-                let reason = format!(
-                    "the server refused the note with HTTP {}: {}",
-                    answer.status,
-                    remote::message_from_body(&answer.body)
-                        .unwrap_or_else(|| "no reason given".to_string())
-                );
-                reject(config, &note.path, &note.name, &reason)?;
-                log(&format!("Rejected {}: {reason}", note.name));
-                pushed.rejected.push(Rejected {
-                    name: note.name,
-                    reason,
-                    rule: Rule::Server,
-                });
+            200 | 201 | 400 | 413 => {
+                apply_answer(config, note, &answer, &mut pushed, log);
             }
             status => {
                 pushed.stopped = Some(format!(
@@ -198,6 +193,95 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> 
     Ok(pushed)
 }
 
+/// Checks whether the path still holds the exact file that was sent.
+fn at_path_now(note: &Ready) -> Now {
+    let meta = match fs::symlink_metadata(&note.path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Now::Gone,
+        Err(_) => return Now::Changed,
+    };
+    if meta.is_file() && same_file(&note.meta, &meta) && same_version(&note.meta, &meta) {
+        Now::Sent
+    } else {
+        Now::Changed
+    }
+}
+
+/// Files one note for a `200`, `201`, `400`, or `413` server answer, only when
+/// the path still holds the exact file that was sent.
+fn apply_answer(
+    config: &Config,
+    note: Ready,
+    answer: &remote::Answer,
+    pushed: &mut Pushed,
+    log: &dyn Fn(&str),
+) {
+    match at_path_now(&note) {
+        Now::Sent => {}
+        Now::Changed => {
+            pushed.settling += 1;
+            log(&format!(
+                "The note {} changed while it was sent, so the new text waits for the next run.",
+                note.name
+            ));
+            return;
+        }
+        Now::Gone => {
+            log(&format!("The note {} is gone from the outbox.", note.name));
+            return;
+        }
+    }
+    match answer.status {
+        200 | 201 => {
+            let month = received_month(&answer.body);
+            match move_unique(&note.path, &config.sent_dir().join(month), &note.name) {
+                Ok(dest) => {
+                    log(&format!(
+                        "Sent {} ({}, {}).",
+                        note.name, note.note.kind, note.note.domain
+                    ));
+                    pushed.sent.push(dest);
+                }
+                Err(error) => {
+                    keep_first(pushed, &note.name, &OutboxError::from(error));
+                }
+            }
+        }
+        400 | 413 => {
+            let reason = format!(
+                "the server refused the note with HTTP {}: {}",
+                answer.status,
+                remote::message_from_body(&answer.body)
+                    .unwrap_or_else(|| "no reason given".to_string())
+            );
+            reject(
+                config,
+                &note.path,
+                Rejected {
+                    name: note.name,
+                    reason,
+                    rule: Rule::Server,
+                },
+                pushed,
+                log,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Keeps the first file error of the run, and lets the run go on: one file that
+/// cannot be moved must not hold back the others.
+fn keep_first(pushed: &mut Pushed, name: &str, error: &OutboxError) {
+    if pushed.stopped.is_none() {
+        pushed.stopped = Some(format!(
+            "cannot move the note {name} out of the outbox: {}",
+            chain(error)
+        ));
+        pushed.failure = Some(cause::of(error));
+    }
+}
+
 /// Applies the checks of this side to one outbox entry.
 fn check(name: &str, path: &Path, now: SystemTime) -> Checked {
     let meta = match fs::symlink_metadata(path) {
@@ -216,12 +300,12 @@ fn check(name: &str, path: &Path, now: SystemTime) -> Checked {
     if meta.is_file() && !settled {
         return Checked::Settling;
     }
-    inspect(name, path, &meta, modified)
+    inspect(name, path, meta, modified)
 }
 
 /// Applies every check except the wait to the entry that `meta` describes,
 /// which the caller read without following a link.
-fn inspect(name: &str, path: &Path, meta: &fs::Metadata, modified: SystemTime) -> Checked {
+fn inspect(name: &str, path: &Path, meta: fs::Metadata, modified: SystemTime) -> Checked {
     if meta.file_type().is_symlink() {
         return Checked::Refused(
             Rule::Symlink,
@@ -237,7 +321,7 @@ fn inspect(name: &str, path: &Path, meta: &fs::Metadata, modified: SystemTime) -
     if let Err(reason) = validate_name(name) {
         return Checked::Refused(Rule::Name, reason);
     }
-    let bytes = match read_capped(path, meta) {
+    let bytes = match read_capped(path, &meta) {
         Ok(Capped::Bytes(bytes)) => bytes,
         Ok(Capped::TooLarge) => {
             return Checked::Refused(
@@ -245,17 +329,19 @@ fn inspect(name: &str, path: &Path, meta: &fs::Metadata, modified: SystemTime) -
                 format!("the note is larger than the limit of {MAX_NOTE_BYTES} bytes"),
             );
         }
+        Ok(Capped::Changed) => return Checked::Settling,
         Ok(Capped::Gone) => return Checked::Gone,
         Err(reason) => return Checked::Refused(Rule::Unreadable, reason),
     };
     match check_note(&bytes) {
-        Ok(note) => Checked::Ready(Ready {
+        Ok(note) => Checked::Ready(Box::new(Ready {
             name: name.to_string(),
             path: path.to_path_buf(),
             modified,
+            meta,
             bytes,
             note,
-        }),
+        })),
         Err(broken) => Checked::Refused(broken.rule, broken.reason),
     }
 }
@@ -286,7 +372,7 @@ pub fn fault(name: &str, path: &Path) -> Fault {
     {
         return Fault::Empty;
     }
-    match inspect(name, path, &meta, UNIX_EPOCH) {
+    match inspect(name, path, meta, UNIX_EPOCH) {
         Checked::Ready(_) => Fault::Unknown,
         Checked::Refused(rule, _) => Fault::Broken(rule),
         Checked::Settling | Checked::Gone => Fault::Broken(Rule::Unreadable),
@@ -297,29 +383,38 @@ pub fn fault(name: &str, path: &Path) -> Fault {
 enum Capped {
     Bytes(Vec<u8>),
     TooLarge,
+    Changed,
     Gone,
 }
 
 /// Reads a note of at most [`MAX_NOTE_BYTES`] bytes.
 ///
 /// The open follows no link that appeared after the check: the file handle
-/// must be the same regular file that `before` describes.
+/// must be the same regular file that `before` describes, and its length and
+/// modification time must still match `before` after the read.
 fn read_capped(path: &Path, before: &fs::Metadata) -> Result<Capped, String> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Capped::Gone),
         Err(error) => return Err(format!("cannot open the file: {error}")),
     };
+    let opened = file
+        .metadata()
+        .map_err(|error| format!("cannot read the file: {error}"))?;
+    if !opened.is_file() || !same_file(before, &opened) {
+        return Ok(Capped::Changed);
+    }
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_NOTE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read the file: {error}"))?;
     let after = file
         .metadata()
         .map_err(|error| format!("cannot read the file: {error}"))?;
-    if !after.is_file() || !same_file(before, &after) {
-        return Err("the file changed while push read it".to_string());
+    if !same_version(before, &after) {
+        return Ok(Capped::Changed);
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_NOTE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read the file: {error}"))?;
     if bytes.len() as u64 > MAX_NOTE_BYTES {
         return Ok(Capped::TooLarge);
     }
@@ -334,6 +429,10 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    same_version(a, b)
+}
+
+fn same_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
@@ -376,9 +475,35 @@ fn refusal(status: u16, body: &str) -> String {
     }
 }
 
-/// Moves a note to `rejected/`, and writes the reason beside it.
-fn reject(config: &Config, path: &Path, name: &str, reason: &str) -> Result<(), OutboxError> {
-    let dest = move_unique(path, &config.rejected_dir(), name)?;
+/// Moves a note to `rejected/`, writes the reason beside it, and records the
+/// rejection in `pushed`.
+///
+/// A failure to move the note is kept in `pushed` and stops nothing. A failure
+/// to write `<name>.reason.txt` after the note moved still counts the
+/// rejection, because the note is already in `rejected/`.
+fn reject(
+    config: &Config,
+    path: &Path,
+    rejected: Rejected,
+    pushed: &mut Pushed,
+    log: &dyn Fn(&str),
+) {
+    let dest = match move_unique(path, &config.rejected_dir(), &rejected.name) {
+        Ok(dest) => dest,
+        Err(error) => {
+            keep_first(pushed, &rejected.name, &OutboxError::from(error));
+            return;
+        }
+    };
+    log(&format!("Rejected {}: {}", rejected.name, rejected.reason));
+    if let Err(error) = write_reason(&dest, &rejected.reason) {
+        keep_first(pushed, &rejected.name, &error);
+    }
+    pushed.rejected.push(rejected);
+}
+
+/// Writes `<name>.reason.txt` beside a note that already moved to `rejected/`.
+fn write_reason(dest: &Path, reason: &str) -> Result<(), OutboxError> {
     let file_name = dest
         .file_name()
         .ok_or(OutboxError::NoFileName)?
@@ -855,6 +980,191 @@ mod tests {
         file.set_modified(SystemTime::now()).unwrap();
 
         assert_eq!(fault(name, &path), Fault::Broken(Rule::Kind));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_during_the_upload_stays_in_the_outbox() {
+        let dir = temp_dir("outbox-edit-201");
+        let config = Config::for_test(&dir, "https://example.invalid");
+        let name = "2026-09-30-a.md";
+        let path = write_note(&config, name, NOTE.as_bytes(), old());
+        let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
+            panic!("note must be ready");
+        };
+        let edited = b"---\nkind: fact\ndomain: billing\n---\n\n# Edited\n";
+        fs::write(&path, edited).unwrap();
+
+        let mut pushed = Pushed::default();
+        let lines = std::cell::RefCell::new(Vec::new());
+        let answer = remote::Answer {
+            status: 201,
+            body: stored("2026-10-01T00:30:00+02:00"),
+        };
+        apply_answer(&config, *ready, &answer, &mut pushed, &|line| {
+            lines.borrow_mut().push(line.to_string());
+        });
+
+        assert_eq!(fs::read(&path).unwrap().as_slice(), edited);
+        assert!(!config.sent_dir().exists());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
+        assert_eq!(pushed.settling, 1);
+        assert!(pushed.stopped.is_none());
+        assert_eq!(
+            lines.borrow().as_slice(),
+            [
+                "The note 2026-09-30-a.md changed while it was sent, so the new text waits for \
+                 the next run."
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_during_the_upload_is_not_rejected() {
+        let dir = temp_dir("outbox-edit-400");
+        let config = Config::for_test(&dir, "https://example.invalid");
+        let name = "2026-09-30-a.md";
+        let path = write_note(&config, name, NOTE.as_bytes(), old());
+        let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
+            panic!("note must be ready");
+        };
+        let edited = b"---\nkind: fact\ndomain: billing\n---\n\n# Edited\n";
+        fs::write(&path, edited).unwrap();
+
+        let mut pushed = Pushed::default();
+        let answer = remote::Answer {
+            status: 400,
+            body: r#"{"error":"bad note"}"#.to_string(),
+        };
+        apply_answer(&config, *ready, &answer, &mut pushed, &quiet);
+
+        assert_eq!(fs::read(&path).unwrap().as_slice(), edited);
+        assert!(!config.rejected_dir().exists());
+        assert_eq!(pushed.rejected, Vec::<Rejected>::new());
+        assert_eq!(pushed.settling, 1);
+        assert!(pushed.stopped.is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_that_went_away_during_the_upload_does_not_stop_the_run() {
+        let dir = temp_dir("outbox-gone-upload");
+        let config = Config::for_test(&dir, "https://example.invalid");
+        let name = "2026-09-30-a.md";
+        let path = write_note(&config, name, NOTE.as_bytes(), old());
+        let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
+            panic!("note must be ready");
+        };
+        fs::remove_file(&path).unwrap();
+
+        let mut pushed = Pushed::default();
+        let answer = remote::Answer {
+            status: 201,
+            body: stored("2026-10-01T00:30:00+02:00"),
+        };
+        apply_answer(&config, *ready, &answer, &mut pushed, &quiet);
+
+        assert!(!config.sent_dir().exists());
+        assert_eq!(pushed.sent, Vec::<PathBuf>::new());
+        assert_eq!(pushed.settling, 0);
+        assert!(pushed.stopped.is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_moved_does_not_hold_back_the_others() {
+        let server = server_with(
+            write_token(),
+            vec![
+                Route::post(
+                    "/outbox/2026-09-30-good.md",
+                    stored("2026-10-01T00:30:00+02:00"),
+                )
+                .status(201),
+            ],
+        );
+        let (dir, config) = config_for(&server, "outbox-blocked-reject");
+        fs::create_dir_all(config.outbox_dir()).unwrap();
+        // A regular file at outbox/rejected stops any move into rejected/.
+        fs::write(config.rejected_dir(), b"blocker").unwrap();
+        write_note(&config, "2026-09-30-bad.md", b"no frontmatter", old());
+        write_note(&config, "2026-09-30-good.md", NOTE.as_bytes(), old());
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(
+            pushed.sent,
+            vec![config.sent_dir().join("2026-10").join("2026-09-30-good.md")]
+        );
+        assert!(pushed.sent[0].is_file());
+        assert_eq!(pushed.rejected, Vec::<Rejected>::new());
+        let stopped = pushed.stopped.expect("the file error is reported");
+        assert!(stopped.contains("2026-09-30-bad.md"), "got {stopped}");
+        assert_eq!(pushed.failure, Some(Failure::new(Cause::Other)));
+        let state = read_push_state(&config).expect("push.json is written");
+        assert_eq!(state.last_push_notes, 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_note_with_a_very_long_name_counts_as_rejected() {
+        let server = server_with(
+            write_token(),
+            vec![
+                Route::post(
+                    "/outbox/2026-09-30-good.md",
+                    stored("2026-10-01T00:30:00+02:00"),
+                )
+                .status(201),
+            ],
+        );
+        let (dir, config) = config_for(&server, "outbox-long-name");
+        let long_name = format!("2026-09-30-{}.md", "a".repeat(236));
+        assert_eq!(long_name.len(), 250);
+        write_note(&config, &long_name, NOTE.as_bytes(), old());
+        write_note(&config, "2026-09-30-good.md", NOTE.as_bytes(), old());
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(pushed.rejected.len(), 1);
+        assert_eq!(pushed.rejected[0].name, long_name);
+        assert_eq!(pushed.rejected[0].rule, Rule::Name);
+        assert!(config.rejected_dir().join(&long_name).is_file());
+        assert_eq!(
+            pushed.sent,
+            vec![config.sent_dir().join("2026-10").join("2026-09-30-good.md")]
+        );
+        assert!(pushed.sent[0].is_file());
+        let stopped = pushed.stopped.expect("reason-file error is reported");
+        assert!(stopped.contains(&long_name), "got {stopped}");
+        assert_eq!(pushed.failure, Some(Failure::new(Cause::Other)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_changes_during_the_read_waits() {
+        let dir = temp_dir("outbox-read-changed");
+        let path = dir.join("2026-09-30-a.md");
+        fs::write(&path, NOTE.as_bytes()).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - old()).unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+
+        // Different length and time on the same file.
+        fs::write(&path, format!("{NOTE}extra\n")).unwrap();
+        assert!(matches!(read_capped(&path, &before), Ok(Capped::Changed)));
+
+        // Different time with the same length on the same file.
+        let before_time = fs::symlink_metadata(&path).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - old()).unwrap();
+        assert!(matches!(
+            read_capped(&path, &before_time),
+            Ok(Capped::Changed)
+        ));
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

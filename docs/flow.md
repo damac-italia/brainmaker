@@ -348,23 +348,31 @@ Steps:
    `outbox::push::check`. A symbolic link, and anything that is not a regular file,
    is refused there; a file that changed in the last 60 seconds waits. Then the
    name rule, the 64 KiB cap, and the frontmatter rules apply, and
-   `outbox::push::read_capped` refuses a file that is not the file that was checked.
-   A refused file moves to `rejected/` through `outbox::push::reject`, beside its
-   reason. Each refusal also names its rule as one word of `outbox::Rule`, which is
-   all that the run log keeps of it.
+   `outbox::push::read_capped` leaves a file to wait when the opened handle is not
+   the file that was checked or when its length or modification time changes during
+   the read. A refused file moves to `rejected/` through `outbox::push::reject`,
+   beside its reason; a file that cannot be moved records the first error and lets
+   the other notes go on. Each refusal also names its rule as one word of
+   `outbox::Rule`, which is all that the run log keeps of it.
 6. `outbox::push` returns when no note is ready, before any request.
 7. `outbox::push` asks for an `outbox:write` token. `auth::TokenError::InvalidScope`,
    which callers test through `auth::AuthError::is_invalid_scope`, stops the run with
    a notice, and every note stays.
 8. `outbox::push` orders the notes oldest first, and sends each one through
    `remote::post_note`.
-9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/`. The month comes from
-   `received_at`, and `outbox::push::received_month` gives `unknown` for any other
-   shape. A `400` or a `413` moves it to `rejected/`. Every other answer, and a
-   failure to reach the server, keeps it and stops the run.
+9. For `201`, `200`, `400`, or `413`, `outbox::push::apply_answer` checks through
+   `outbox::push::at_path_now` that the path still holds the exact regular file
+   that was sent. If the file changed while it was sent, it stays in `outbox/` and
+   counts as settling; if it is gone, the run goes on. Otherwise, a `201` or a
+   `200` moves the note to `sent/<YYYY-MM>/`, where the month comes from
+   `received_at` (`outbox::push::received_month` gives `unknown` for any other
+   shape), and a `400` or a `413` moves it to `rejected/`. A file that cannot be
+   moved records the first error and lets the other notes go on. Every other
+   answer, and a failure to reach the server, keeps the note and stops the run.
 10. `outbox::push::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
-11. `outbox::push` writes `push.json` when the run sent a note. The lock is
-    released when `push` returns.
+11. `outbox::push` writes `push.json` when the run moved at least one sent note,
+    even if another file could not be moved. The lock is released when `push`
+    returns.
 
 Under `sync`, each failure of these steps prints one `notice:` line, which `--quiet` hides, and the
 exit code stays as the content step decided. `push` alone exits 1 at
