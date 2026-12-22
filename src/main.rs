@@ -147,6 +147,7 @@ fn run(args: &Args) -> Result<(), CommandError> {
         Command::Uninstall => unreachable!("uninstall returns before the settings load"),
         // The hook reads stdout as JSON, so this one prints past --quiet.
         Command::SessionContext => {
+            link::wait_for_sync(&config);
             println!("{}", link::session_context(&config)?);
             Ok(())
         }

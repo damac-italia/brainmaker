@@ -188,7 +188,11 @@ sequenceDiagram
 
 Steps:
 
-1. `sync::sync` creates the root directory.
+1. `commands::sync::sync_command` takes the shared lock on `<root>/.session.lock`
+   through `lock::share` before the content step. `lock::share` creates the
+   root directory and the lock file. `sync` tries the lock once, never waits,
+   and ignores an error. Several `sync` runs can share the lock. The content
+   step, `sync::sync`, also creates the root directory.
 2. `sync::sync` restores content that a stopped run left in `.trash/`, through
    `sync::restore_stranded`. It acts only when `content/` is missing, `.trash/` is a
    directory, and the install lock is free at once. Step 7 tries again when it is not.
@@ -231,9 +235,11 @@ Steps:
 15. `sync::clear_temporaries` removes the three temporary paths, on success and on
     failure alike. It keeps `.trash` while `content/` is missing.
 16. `sync::install` writes `state.json` with the hash and the sequence, only after
-    the swap succeeded. The lock is released when `sync` returns.
-17. `commands::sync::sync_command` keeps the result of the content step. When it is
-    `Removal`, it obeys the order and ends the run there. When it is `Updated` or
+    the swap succeeded. The install lock is released when `sync::sync` returns.
+17. The shared lock on `.session.lock` stays held across the content step, the
+    skills step, and the outbox steps. `commands::sync::sync_command` keeps the
+    result of the content step. When it is `Removal`, it releases the lock and
+    obeys the order, ending the run there. When it is `Updated` or
     `UpToDate`, `commands::sync::skills_step` refreshes the skill links before the
     outbox steps. `link::refresh_skills` changes nothing unless
     `link::bridge::hook_runs` finds the `SessionStart` hook of this root in
@@ -248,10 +254,10 @@ Steps:
     which `--quiet` also hides, and never changes the exit code. The step adds no
     run-log event and no report field. It does not run after a content step that
     failed, was `Busy`, or was `Unreachable`. `commands::sync::sync_command` then runs
-    the outbox steps, which [Push](#push) describes, writes the lines of this run to
-    the run log, and sends the diagnostic report when one is due, which
-    [Diagnostic report](#diagnostic-report) describes. Only then does it return a
-    content error.
+    the outbox steps, which [Push](#push) describes. After those steps it releases
+    the shared lock, writes the lines of this run to the run log, and sends the
+    diagnostic report when one is due, which [Diagnostic report](#diagnostic-report)
+    describes. Only then does it return a content error.
 18. `commands::sync::sync_command` runs the software check unless `--no-update-check` was
     given.
 
@@ -618,8 +624,9 @@ Steps:
 5. `uninstall::uninstall` removes the bridge through `link::remove_bridge`, the
    code that `unlink` runs. The LaunchAgent goes first, before the program copy it runs.
 6. `uninstall::remove_root` lists `content/`, `.staging/`, `.trash/`,
-   `.download.zip`, `.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`,
-   `agent.log`, `operator`, `push.json`, `diagnostics.jsonl`, and `diagnostics.json` with their
+   `.download.zip`, `.lock`, `.session.lock`, `.update.lock`, `.outbox.lock`,
+   `.admin.lock`, `.diagnostics.lock`, `agent.log`, `operator`, `push.json`,
+   `diagnostics.jsonl`, and `diagnostics.json` with their
    temporary files, the program copy and every
    `bin/.brainmaker*` file, then the two temporary files and the two marks, in that order.
    `outbox/` is not in the list. Before the list, `uninstall::remove_root` counts

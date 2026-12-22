@@ -284,8 +284,8 @@ it applies everywhere:
   keeps these links in line with each release, adding a link for a new skill
   and removing one for a dropped skill, when the `SessionStart` hook of this
   root is in `settings.json`.
-- A `SessionStart` hook in `~/.claude/settings.json` that runs `sync`, then
-  `session-context`.
+- A `SessionStart` hook in `~/.claude/settings.json` with two commands,
+  `sync` and `session-context`, which Claude Code starts in parallel.
 - A marked block in `~/.claude/CLAUDE.md` naming the content directory.
 - The outbox, `~/.brainmaker/outbox/`, with mode `0700`.
 - On macOS, the hourly LaunchAgent described in [Keep it current between
@@ -307,8 +307,10 @@ and the outbox section come first, and the content files share the room left
 in order: the briefing, then the working notes. A briefing of about 6,000
 bytes or less fits beside the outbox section, even with rejected notes, and
 reaches Claude with no extra read; a file that does not fit is cut at a line
-end and its notice says where to read on. It reads local files only. It is
-registered by `link` and is not meant to be run by hand. See
+end and its notice says where to read on. It reads local files only. Before
+it reads a file, it looks up to 500 ms for a running `sync` and waits for it,
+at most 10 seconds in total. With no `sync` running it takes 500 ms longer. It is registered by
+`link` and is not meant to be run by hand. See
 [brainmaker(1)](man/brainmaker.md#session-context-output) for the order of the
 files, the limit, and the exception for a long installation path.
 
@@ -418,7 +420,7 @@ brainmaker uninstall
 2. What brainmaker wrote under `~/.brainmaker`: the content, the program copy
    that the hook runs, the state file, the sealed settings, the agent log, the
    operator file, the push record, the run log, the record of the diagnostic
-   report, the five lock files, and any temporary file that a stopped run left.
+   report, the six lock files, and any temporary file that a stopped run left.
 3. `~/.brainmaker` itself, when nothing else is left in it.
 
 The outbox stays, with every note in it, and the run says how many notes were

@@ -24,7 +24,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Manual pages
 
-- [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-20): commands,
+- [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-22): commands,
   options, `admin` subcommands, outputs, LaunchAgent behavior, environment
   variables, files, and exit status.
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
@@ -36,7 +36,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Reference
 
-- [Server HTTP API](server-api.md) (`reference`, verified 2026-12-20): all
+- [Server HTTP API](server-api.md) (`reference`, verified 2026-12-22): all
   HTTP routes the server must serve, headers, error responses, diagnostic
   report wire schema and fixed word lists, and removal order wire schema.
 - [Architecture](architecture.md) (`reference`, verified 2026-12-22): system
@@ -47,8 +47,8 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Security](security.md) (`reference`, verified 2026-12-22): trust model,
   sealed store guarantees and limits, trust boundaries, secret handling,
   input validation, size caps, dependency policy, and vulnerability reporting.
-- [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-20):
-  numbered decisions (`ADR-0001` through `ADR-0020`) and the ADR template.
+- [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-22):
+  numbered decisions (`ADR-0001` through `ADR-0021`) and the ADR template.
 
 ## Unbuilt proposals
 

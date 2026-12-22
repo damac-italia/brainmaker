@@ -146,6 +146,12 @@ impl Layout {
         self.root.join(".diagnostics.lock")
     }
 
+    /// File that each `sync` shares until the files that `session-context`
+    /// reads are current.
+    pub fn session_lock_file(&self) -> PathBuf {
+        self.root.join(".session.lock")
+    }
+
     /// File that holds the removal key of the admin, when `--key` names no
     /// other one. Only the admin's machine has it, and no command writes it:
     /// `uninstall` therefore leaves it, with the root that holds it.
