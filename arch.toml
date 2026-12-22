@@ -1,6 +1,6 @@
 [arch]
-version = "0.2.2"
-commit = "22d90ba40eac9922fc7bcf9444661864893fd262"
+version = "0.3.0"
+commit = "cf17a4f8ece82f61527cd72efad7083ecff87ea1"
 
 [project]
 name = "brainmaker"

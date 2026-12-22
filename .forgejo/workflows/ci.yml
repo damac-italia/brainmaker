@@ -66,20 +66,18 @@ jobs:
             --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview,clippy-preview
           rm -rf "$work_directory"
 
-      # The arch CLI for the commit that arch.toml pins: the image's copy when it
-      # has that commit, else a build. Git verifies the commit by its hash. The
-      # forge asks for a sign-in even for a public repository, so git fetches with
-      # the job's own token, which expires with the job. Only git gets the token,
-      # through its environment: no file holds it, and cargo and the build scripts
-      # never see it.
-      - name: Install the pinned arch CLI
+      # The arch commit pinned in arch.toml: the image's copy when it has that commit,
+      # else the source from the forge. Git verifies the commit by its hash. The forge
+      # asks for a sign-in even for a public repository, so git fetches with the job's
+      # own token, which expires with the job. This step runs git and nothing else, and
+      # no file holds the token: the next step, which runs cargo and build scripts,
+      # cannot read it.
+      - name: Fetch the pinned arch source
         env:
           ARCH_GIT_URL: ${{ github.server_url }}/icmc/arch.git
           JOB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          PATH="/opt/rust/bin:$PATH"
-          export PATH
           arch_commit=$(sed -n '/^\[arch\]/,/^\[/s/^[[:space:]]*commit[[:space:]]*=[[:space:]]*"\([0-9a-f]\{40\}\)".*$/\1/p' arch.toml)
           if [ "${#arch_commit}" -ne 40 ]; then
             printf 'ci: arch.toml: [arch].commit must be one 40-character lowercase hex commit (run arch sync --source <arch-checkout>)\n' >&2
@@ -102,6 +100,19 @@ jobs:
             GIT_CONFIG_VALUE_0="Authorization: basic $basic" GIT_TERMINAL_PROMPT=0 \
             git -C "$arch_source" fetch -q --depth 1 "$ARCH_GIT_URL" "$arch_commit"
           git -C "$arch_source" checkout -q --detach FETCH_HEAD
+
+      # Build the arch CLI from the fetched source, unless the image had it. No token is
+      # in this step's environment.
+      - name: Install the pinned arch CLI
+        run: |
+          set -eu
+          arch_root="${RUNNER_TEMP:-/tmp}/arch-cli"
+          arch_source="${RUNNER_TEMP:-/tmp}/arch-source"
+          if [ -x "$arch_root/bin/arch" ]; then
+            exit 0
+          fi
+          PATH="/opt/rust/bin:$PATH"
+          export PATH
           cargo install --locked --path "$arch_source" --root "$arch_root"
           rm -rf "$arch_source"
 
