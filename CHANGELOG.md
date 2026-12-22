@@ -2,7 +2,7 @@
 
 All notable changes to `brainmaker` are recorded here.
 
-## Unreleased
+## 0.1.12 (2026-12-22)
 
 - `admin diagnose` now varies its failed-removal finding by platform: on macOS it tells the administrator that the hourly agent tries again while the program copy is there and not to revoke the client before it reports the removal; on other platforms it says nothing runs `sync` again once the hook is gone and someone must run `brainmaker sync` or `brainmaker uninstall`; with no platform it names both cases.
 - `admin diagnose` now always asks the server for up to 1000 run log lines when computing findings and applies `--limit` only to the lines it prints or writes as JSON, so rejected-note rules and other log findings do not disappear past the default 20-line output window.

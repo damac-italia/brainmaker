@@ -1,6 +1,6 @@
 [package]
 name = "brainmaker"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.100"
 description = "Keeps ~/.brainmaker/content in step with the content API"
