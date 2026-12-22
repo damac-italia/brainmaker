@@ -2,6 +2,10 @@
 
 All notable changes to `brainmaker` are recorded here.
 
+## Unreleased
+
+- GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
+
 ## 0.1.12 (2026-12-22)
 
 - `admin diagnose` now varies its failed-removal finding by platform: on macOS it tells the administrator that the hourly agent tries again while the program copy is there and not to revoke the client before it reports the removal; on other platforms it says nothing runs `sync` again once the hook is gone and someone must run `brainmaker sync` or `brainmaker uninstall`; with no platform it names both cases.

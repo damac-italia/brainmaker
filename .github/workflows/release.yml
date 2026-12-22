@@ -4,7 +4,8 @@ name: release
 # platform, and writes the software manifest. Each target is built on its own
 # native runner, so nothing is cross-compiled.
 #
-# This is the only workflow on GitHub. Development and its checks happen on
+# retry-release.yml retries jobs that never got a runner.
+# Development and its checks happen on
 # another forge, where tools/check runs on Linux alone, so this workflow is the
 # one place that compiles and tests the code for macOS and for Windows.
 #
