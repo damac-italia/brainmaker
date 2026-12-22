@@ -109,7 +109,7 @@ for the rest of its lifetime, which the server sets to 10 minutes.
 | Content API to disk | The operator name from `whoami` | Written only when it matches `^[a-z0-9][a-z0-9-]{0,31}$`, as the name and one line feed |
 | Content API to disk | The answer to a note | The month for `sent/` must read `YYYY-MM`, or the note goes to `sent/unknown/`. The reason for `rejected/` loses every control character. |
 | Server text to the terminal | An error message | Collapsed onto one line, cut at 200 characters, and stripped of every control character and every character that changes text direction |
-| Content API to disk | A note that `admin pull-outbox` writes | Operator, client ID, note name, `received_at`, kind, domain, and each flag are checked again, and the text must match its size and SHA-256. The file name is built from checked values alone. A hard link from a flushed temporary file never replaces an existing file. `author` and `review_flags` are always written from the server's values. |
+| Content API to disk | A note that `admin pull-outbox` writes | Operator, client ID, note name, `received_at`, kind, domain, and each flag are checked again, and the text must match its size and SHA-256. The file name is built from checked values alone. A hard link from a flushed temporary file never replaces an existing file. On Unix, the target directory is flushed before the page's notes are acknowledged, so the file names survive a power loss. `author` and `review_flags` are always written from the server's values, and both come first in the frontmatter, before any line of the operator, so an open quote in the note cannot hide them. A frontmatter with a line break other than LF or CRLF is refused, because a YAML reader could find a second key behind it. |
 | Content API to the terminal and dashboard | The fleet view and sync log | Typed parse that refuses unknown fields; client ID, operator, and time rules; control characters stripped from every printed value |
 | Content API to the terminal and dashboard | Client diagnostics for `admin diagnose` | Typed parse that refuses unknown fields or words; client ID must match the requested client; time, version, and content hash rules; control characters stripped from every printed value |
 | Content API to the client | The answer to a diagnostic report | The client reads the HTTP status and no field of the body. Nothing in the answer changes what the client sends, when it sends, or what it runs. |
@@ -340,14 +340,21 @@ while extraction continues with valid entries.
    `brainmaker <version>` exactly (preventing substring matches such as
    `0.1.10` for `0.1.1`), catching wrong-architecture builds or mismatched
    files.
-5. Swaps the binary with two renames, restoring the previous binary if the
-   second rename fails.
+5. Replaces the binary with one rename on Unix, so a killed or failed swap
+   leaves the old program or the new one. Windows needs two renames, and
+   restores the previous binary if the second one fails. No step deletes the
+   backup while the program is missing.
 
 An exclusive `.update.lock` under the root serializes updates and clears staged
 files left by an interrupted update. After verification, `self-update` also
 replaces `<root>/bin/brainmaker` via temporary file and rename when that copy
 exists and differs from the running executable, so the `SessionStart` hook does
-not stay on a vulnerable older binary. `Config::binary_url` derives the
+not stay on a vulnerable older binary. A run that finds nothing newer repairs
+an older or damaged copy in the same way. The repair installs only a running
+program whose SHA-256 the signed manifest names for this platform, and never
+replaces a copy that reports a newer version. A development build is therefore
+never installed, and a replayed older manifest never moves the copy back to an
+older version. `Config::binary_url` derives the
 download URL from the configured base URL, so a manifest cannot redirect
 downloads to another host.
 
@@ -423,6 +430,12 @@ content key holder rather than anyone able to modify the API host. In addition,
 `link` registers only the `SessionStart` hook at user scope; `PreToolUse`,
 `PostToolUse`, `PreCompact`, and `Stop` hooks remain project-scoped so they do
 not fire on every tool call across unrelated repositories.
+
+On a machine whose `~/.claude/settings.json` holds the `SessionStart` hook of
+this root, `sync` links each new skill of a signed release without another
+`link` run and removes the link of a skill the release dropped. The same signed
+content already controls the linked skills and the briefing, so this gives the
+content key holder no new power. A machine without that hook gets no link.
 
 Because the hook and LaunchAgent pass commands to a shell, `link` double-quotes
 the binary path and root path, escaping `$`, backtick, `"`, and `\`, and

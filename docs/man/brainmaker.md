@@ -49,7 +49,7 @@ The root holds the content, the sealed settings, the state file, the outbox, the
 
 | Command | Effect | Writes |
 |---|---|---|
-| `sync` | Update the content when the server has a newer version. The default when no command is given. Then ask the server for the operator name, send the notes in the outbox, and send the diagnostic report when one is due. When the server answers with a removal order for this client, remove brainmaker from this machine instead. | `content/`, `state.json`, `operator`, `outbox/`, `push.json`, `diagnostics.json` |
+| `sync` | Update the content when the server has a newer version. The default when no command is given. When the content step updated the content or found it current, and the `SessionStart` hook of this root is in `~/.claude/settings.json`, link each new skill and remove each link into the content whose skill the content no longer ships. Then ask the server for the operator name, send the notes in the outbox, and send the diagnostic report when one is due. When the server answers with a removal order for this client, remove brainmaker from this machine instead. | `content/`, `state.json`, `~/.claude/skills`, `operator`, `outbox/`, `push.json`, `diagnostics.json` |
 | `status` | Print the installed hash, the latest hash, both software versions, the operator, and the notes in the outbox. It changes nothing. | nothing |
 | `push` | Send the notes in the outbox now. | `outbox/`, `push.json` |
 | `admin pull-outbox <DIR>` | Write each note that waits on the server into `DIR`, and mark it as collected. | files in `DIR` |
@@ -78,9 +78,13 @@ Every command except `uninstall` loads settings. If no sealed store exists, the 
 
 `sync` is the default command. It reads the latest content hash route, compares it with `state.json`, and downloads and extracts the signed archive only when the server offers another hash. The content release must be signed by a key in `CONTENT_KEYS` and the archive's SHA-256 and size must match the signed payload before extraction. A release with another hash whose sequence is not higher than the installed one is refused and exits 1; `--force` installs it. Extraction goes through `.staging` and `.trash`, rejects escaping paths and symbolic links, caps one entry at 256 MiB, the total payload at 1024 MiB, and the archive at 512 MiB. One run holds `.lock` while installing content and waits up to 30 seconds for another run. A failed content step does not stop the outbox steps: they run first, and the content error is then returned.
 
-After the content step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs those steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
+After a content step that installed a release or found the installed content current, `sync` brings the skill links into line with the content before the outbox steps. It removes each link under `~/.claude/skills` that points into the content directory and whose skill the content no longer ships, then links each shipped skill that has no link yet. A user's own skill directory and a link to a place outside the content directory stay untouched. The step runs only when the `SessionStart` hook of this root is in `~/.claude/settings.json`; the administrator's machine has no hook and gets no link. `sync` never writes `settings.json` or `CLAUDE.md`.
 
-`self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
+`sync` holds `.lock` while it refreshes the skill links. When another run holds the lock, `sync` skips the step without waiting, because that run swaps the content and refreshes the links itself. The step does not run after a content step that failed, was `Busy`, or was `Unreachable`. For each link it adds or removes, `sync` prints `Linked the skill <name>.` or `Unlinked the skill <name>.`; it prints nothing when there is no change, and `--quiet` hides those lines. A failure prints `notice: cannot link the skills: ...`, which `--quiet` also hides, and never changes the exit code. The step writes no run-log event and adds no field to the diagnostic report.
+
+After the content step and the skill step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs the outbox steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
+
+`self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. A run that finds itself current replaces an older or damaged copy there too, when the running binary is the published build; it creates no copy where none exists. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
 
 ### LaunchAgent
 
@@ -94,7 +98,7 @@ date; "<root>/bin/brainmaker" --dir "<root>" self-update --quiet; "<root>/bin/br
 
 ### Link and unlink
 
-`link` requires the content directory unless the credential is the admin's. For an operator credential, or a run with no credential, it writes five things: one symbolic link per shipped skill under `~/.claude/skills` (a skill is a directory under `content/.claude/skills` that holds `SKILL.md`); a copy of the running binary at `<root>/bin/brainmaker`; two `SessionStart` hook entries in `~/.claude/settings.json`; a marked block in `~/.claude/CLAUDE.md` naming the content directory; and the outbox directory `<root>/outbox/` with mode 0700. The two hook commands are `"<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check # brainmaker-link` with timeout 60 and `"<root>/bin/brainmaker" --dir "<root>" session-context # brainmaker-link` with timeout 15. Each path in the command is one double-quoted shell word with a backslash before `$`, the backtick, `"`, and `\`; a path holding a control character fails `link`. The `CLAUDE.md` block opens with `<!-- brainmaker-link: start -->` and closes with `<!-- brainmaker-link: end -->`. The hook does not install the binary and installs only the `SessionStart` path, not the content's other hooks, which are written for the vault as a project.
+`link` requires the content directory unless the credential is the admin's. For an operator credential, or a run with no credential, it writes five things: one symbolic link per shipped skill under `~/.claude/skills` (a skill is a directory under `content/.claude/skills` that holds `SKILL.md`); a copy of the running binary at `<root>/bin/brainmaker`; two `SessionStart` hook entries in `~/.claude/settings.json`; a marked block in `~/.claude/CLAUDE.md` naming the content directory; and the outbox directory `<root>/outbox/` with mode 0700. It also removes any link into the content directory whose skill the content no longer ships. The two hook commands are `"<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check # brainmaker-link` with timeout 60 and `"<root>/bin/brainmaker" --dir "<root>" session-context # brainmaker-link` with timeout 15. `link` writes both commands into one `SessionStart` group. Claude Code starts the matching hooks of an event in parallel, with no promised order inside the group ([hooks documentation](https://code.claude.com/docs/en/hooks.md), section "Hook handler fields"). Each path in the command is one double-quoted shell word with a backslash before `$`, the backtick, `"`, and `\`; a path holding a control character fails `link`. The `CLAUDE.md` block opens with `<!-- brainmaker-link: start -->` and closes with `<!-- brainmaker-link: end -->`. The hook does not install the binary and installs only the `SessionStart` path, not the content's other hooks, which are written for the vault as a project.
 
 `link` and `unlink` are idempotent and never touch a file they did not write. A skill name that already exists as a real directory is reported and skipped; a symbolic link to another target is reported and skipped; a link pointing at an older layout under the content directory is replaced. `unlink` removes only skill links into the content directory, only hook entries whose command ends with `# brainmaker-link`, the marked `CLAUDE.md` block, and the LaunchAgent; it leaves other skill links, other hooks, and other `CLAUDE.md` text alone. `link` and `unlink` replace `settings.json` and `CLAUDE.md` through a temporary file and a rename, so a run that stops part-way leaves the old file whole. A symbolic link stays a link and an existing file keeps its mode. They exit 1 and leave the file as it is when it exists but cannot be read as text, and when `CLAUDE.md` holds a marker pair that is not one start marker followed by one end marker; the error names the file and the count of each marker.
 
@@ -130,6 +134,8 @@ When the `rejected` directory of the outbox holds notes, a part before the forma
 
 The rule comes from a new check of the note, not from its `.reason.txt`. No text of a reason file or of a note enters the context, and a missing or damaged reason file changes nothing. The context shows a note's name only when the name is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`; any other name is only counted. A note that passes every check on this machine is described as one that the server probably refused.
 
+Before it reads any file, `session-context` looks for up to 500 ms for a `sync` that holds the shared lock on `<root>/.session.lock`. When it sees one, it goes on as soon as no `sync` holds the lock. It waits at most 10 seconds in total, because the hook entry stops the command after 15 seconds. When that limit passes, or when the lock file cannot be opened, it reads the files that are there. The wait never makes it fail, and it creates neither the root directory nor the lock file. With no `sync` running, the command takes 500 ms longer.
+
 With no content, or with every file empty, the command prints `{}` and the session is unchanged. The command always prints, even under `--quiet`, because the hook reads its standard output. `link` registers the command; it is not meant to be run by hand.
 
 ### Uninstall removal
@@ -139,7 +145,7 @@ With no content, or with every file empty, the command prints `{}` and the sessi
 | Step | Removes | When |
 |---|---|---|
 | 1 | The LaunchAgent, the skill links, the `SessionStart` hook, and the `CLAUDE.md` block that `link` wrote, as `unlink` removes them | the root is recognized or does not exist |
-| 2 | `content/`, `.staging/`, `.trash/`, `.download.zip`, `.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`, `agent.log`, `operator.tmp`, `operator`, `push.json.tmp`, `push.json`, `diagnostics.jsonl.tmp`, `diagnostics.jsonl`, `diagnostics.json.tmp`, and `diagnostics.json` | the root is recognized |
+| 2 | `content/`, `.staging/`, `.trash/`, `.download.zip`, `.lock`, `.session.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`, `agent.log`, `operator.tmp`, `operator`, `push.json.tmp`, `push.json`, `diagnostics.jsonl.tmp`, `diagnostics.jsonl`, `diagnostics.json.tmp`, and `diagnostics.json` | the root is recognized |
 | 3 | `bin/brainmaker`, and every `bin/.brainmaker*` file that `link` or `self-update` left | the root is recognized |
 | 4 | `state.json.tmp`, `state.json`, `confidential/config.tmp`, and `confidential/config.enc` | the root is recognized |
 | 5 | `bin/`, `confidential/`, and then the root | each one is empty |
@@ -329,7 +335,7 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 | `root` | `removed` when the root directory is gone. `kept` when it stays: for the outbox, for a file that brainmaker did not write, or on Windows for the program that ran. Absent with `failed`. |
 | `notes_unsent` | The notes that waited and the notes that were rejected, at most 100000. They stayed with the outbox, or went with it. Absent with `failed`. |
 
-The hook runs `session-context` after `sync`. In the session start that obeys an order, that second command finds no program and fails once. A Claude session that is already open keeps the hook that it loaded, and the hook fails there too until the session restarts. The hourly agent of the administrator's own Mac runs `self-update` alone, so that machine obeys an order only at a `sync` that a person runs.
+`link` writes both hook commands into one `SessionStart` group, and Claude Code starts the matching hooks of an event in parallel ([hooks documentation](https://code.claude.com/docs/en/hooks.md), section "Hook handler fields"), so both commands start together. In the session start that obeys a removal order, `session-context` waits for `sync` as it does in any session start, then usually finds no content and prints `{}`. It can still print the old content when it reads the files just before the removal deletes them. A Claude session that is already open keeps the hook that it loaded, and the hook fails there too until the session restarts. The hourly agent of the administrator's own Mac runs `self-update` alone, so that machine obeys an order only at a `sync` that a person runs.
 
 ### Admin retire
 
@@ -420,10 +426,10 @@ With `--json`, the command prints an array with one object for each client. It h
 3. It reads one page of 100 notes from `GET {base}/{admin outbox route}?limit=100`.
 4. For each note it checks again the operator, the client ID, the note name, `received_at`, the kind, the domain, each flag, the size, and the SHA-256 of the text. A note that fails one stays on the server.
 5. It names the file `<YYYY-MM-DD>-<operator>-<name>`, where the date is the first 10 characters of `received_at`. The date is the day the server received the note in the server's time zone, and the name starts with the operator's own date, so the file name holds two dates.
-6. It sets `author: <operator>` and `review_flags: [<flags>]`, or `review_flags: []`, in the frontmatter. A key that is present gives way, with the indented and list lines under it, to the new line in its place. A key that is absent goes right after the opening `---`. The note's own line end is kept.
+6. It sets `author: <operator>` and `review_flags: [<flags>]`, or `review_flags: []`, in the frontmatter. Both lines always go right after the opening `---`, where no line of the operator can hide them in a quoted value. Every other `author` and `review_flags` key goes, with the indented and list lines under it, and so do indented and list lines before the first key. The note's own line end is kept. A note whose frontmatter holds a line break other than LF or CRLF stays on the server, because a YAML reader could find a second key behind it.
 7. It writes a temporary file in `DIR`, flushes it, and hard-links it to the final name, so an existing file is never replaced. A name that holds the same bytes counts as written. A name that holds other bytes gets `-2`, `-3`, and so on before `.md`.
-8. It posts the ids of the notes on disk to `POST {base}/{admin outbox route}/ack`, then reads the next page.
-9. It stops at a page with no note, at a page that brings no note to disk, or after 1000 notes.
+8. On Unix, it flushes `DIR` so the new file names survive a power loss; a file system that does not support flushing a directory counts as done. It then posts the ids of the notes on disk to `POST {base}/{admin outbox route}/ack`, and reads the next page.
+9. It stops at a page with no note, at a page that brings no note to disk, or after 1000 notes (printing a line that more notes can wait). A page that holds only notes this run already marked as collected ends the run with exit code 1.
 
 `admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. Because it marks each note as collected, a second admin who runs it takes notes away from the first.
 
@@ -589,8 +595,8 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 `removal-signing.key`
 : The administrator's PKCS#8 Ed25519 removal key as hexadecimal, when `admin retire` is run without `--key`. No command writes or removes this file; `uninstall` leaves it with the root.
 
-`.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`
-: The content install, binary update, outbox push, admin collection, and diagnostic report locks.
+`.lock`, `.session.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`
+: The content install and skill link refresh, the shared session lock that `session-context` waits for, the binary update, the outbox push, the admin collection, and the diagnostic report locks.
 
 `.staging/`, `.trash/`, `.download.zip`
 : Temporary directories and the archive of a content install.
@@ -598,7 +604,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 Under the Claude directory, which defaults to `~/.claude` and changes with `--claude-dir`:
 
 `skills/<name>`
-: One symbolic link per shipped skill, pointing into the content directory. `unlink` and `uninstall` remove only links into the content directory.
+: One symbolic link per shipped skill, pointing into the content directory. `link` and `sync` keep the links in line with the content and remove a link whose skill the content no longer ships; a real directory at the skill name and a link to another target stay untouched. `unlink` and `uninstall` remove only links into the content directory.
 
 `settings.json`
 : Claude settings with the `hooks.SessionStart` group that `link` writes. The two hook entries are marked with `# brainmaker-link`.
@@ -636,7 +642,7 @@ The outbox steps of `sync` never change its exit code. A failure of `whoami` or 
 
 The diagnostic report never changes an exit code, and a report that fails prints nothing, with or without `--quiet`. A report that the server stored prints one line, which `--quiet` hides. A run that received no `sync` token makes no request for it, so a machine that is offline waits no longer than before.
 
-`admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. It also exits 1 when `DIR` is not a directory, and when another admin command holds `.admin.lock`. Every admin command exits 1 when the issuer does not grant the scope `outbox:read`, with `this credential cannot read the outbox`.
+`admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. It also exits 1 when `DIR` is not a directory, when another admin command holds `.admin.lock`, when flushing `DIR` fails, and when the server offers a page holding only notes this run already marked as collected. Every admin command exits 1 when the issuer does not grant the scope `outbox:read`, with `this credential cannot read the outbox`.
 
 `admin diagnose` exits 1 when the server registers no client to the operator, when it does not know the client, and when it has no diagnostics route. A server older than that route answers `404`, and the error says so.
 

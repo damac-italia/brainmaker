@@ -144,6 +144,13 @@ pub enum AdminError {
     NotADirectory { path: PathBuf },
     #[error("another admin command holds {}; run this one when it ends", lock.display())]
     Busy { lock: PathBuf },
+    #[error(
+        "the server offers {count} note(s) again that this run already marked as collected. \
+         They are in {}. Run the command again, and ask whoever runs the server when it \
+         repeats",
+        dir.display()
+    )]
+    OfferedAgain { count: usize, dir: PathBuf },
     #[error(transparent)]
     File(#[from] FileError),
 }

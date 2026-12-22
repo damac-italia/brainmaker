@@ -2,7 +2,7 @@
 title = "Server HTTP API"
 kind = "reference"
 aliases = ["server-api", "http-api", "api", "routes", "diagnostic-report", "removal-order"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["INDEX.md", "man/brainmaker.env.md", "man/brainmaker.md", "man/brainmaker-sign.md", "releasing.md", "architecture.md"]
 +++
 
@@ -517,6 +517,6 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 
 The server stores no value that breaks these rules, and a later report must never replace one that says `removed`.
 
-The hook runs `session-context` after `sync`. In the session start that obeys an order, that second command finds no program and fails once. A Claude session that is already open keeps the hook that it loaded, and the hook fails there too until the session restarts.
+`link` writes both hook commands into one `SessionStart` group, and Claude Code starts the matching hooks of an event in parallel ([hooks documentation](https://code.claude.com/docs/en/hooks.md), section "Hook handler fields"), so both commands start together. In the session start that obeys a removal order, `session-context` waits for `sync` as it does in any session start, then usually finds no content and prints `{}`. It can still print the old content when it reads the files just before the removal deletes them. A Claude session that is already open keeps the hook that it loaded, and the hook fails there too until the session restarts.
 
 The hourly agent of the admin's own Mac runs `self-update` alone, so that machine obeys an order only at a `sync` that a person runs.

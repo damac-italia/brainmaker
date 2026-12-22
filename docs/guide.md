@@ -52,8 +52,10 @@ release that no listed key signed stops before extraction. Zip extraction
 rejects paths that escape the directory and rejects symbolic links, and caps one
 entry at 256 MiB.
 
-The new tree replaces `content/` with two renames. When the second rename
-fails, the previous `content/` is restored. A content release also carries a
+The new tree replaces `content/` with two renames. The old tree is kept until
+the new one is in place: when the second rename fails, `sync` restores the
+previous `content/`, and when a run is stopped between the two, the next
+`sync` restores it. A content release also carries a
 sequence, and `sync` refuses a release with another hash whose sequence is not
 higher than the installed one. The run then exits 1 and the content stays as it
 was. To roll one machine back to such a release on purpose, run:
@@ -279,9 +281,12 @@ The content ships its own `.claude` directory, and Claude reads a project's
 `.claude` only when that project is open. `link` bridges it to user scope, so
 it applies everywhere:
 
-- One symbolic link per shipped skill, under `~/.claude/skills`.
-- A `SessionStart` hook in `~/.claude/settings.json` that runs `sync`, then
-  `session-context`.
+- One symbolic link per shipped skill, under `~/.claude/skills`. `sync`
+  keeps these links in line with each release, adding a link for a new skill
+  and removing one for a dropped skill, when the `SessionStart` hook of this
+  root is in `settings.json`.
+- A `SessionStart` hook in `~/.claude/settings.json` with two commands,
+  `sync` and `session-context`, which Claude Code starts in parallel.
 - A marked block in `~/.claude/CLAUDE.md` naming the content directory.
 - The outbox, `~/.brainmaker/outbox/`, with mode `0700`.
 - On macOS, the hourly LaunchAgent described in [Keep it current between
@@ -303,8 +308,10 @@ and the outbox section come first, and the content files share the room left
 in order: the briefing, then the working notes. A briefing of about 6,000
 bytes or less fits beside the outbox section, even with rejected notes, and
 reaches Claude with no extra read; a file that does not fit is cut at a line
-end and its notice says where to read on. It reads local files only. It is
-registered by `link` and is not meant to be run by hand. See
+end and its notice says where to read on. It reads local files only. Before
+it reads a file, it looks up to 500 ms for a running `sync` and waits for it,
+at most 10 seconds in total. With no `sync` running it takes 500 ms longer. It is registered by
+`link` and is not meant to be run by hand. See
 [brainmaker(1)](man/brainmaker.md#session-context-output) for the order of the
 files, the limit, and the exception for a long installation path.
 
@@ -414,7 +421,7 @@ brainmaker uninstall
 2. What brainmaker wrote under `~/.brainmaker`: the content, the program copy
    that the hook runs, the state file, the sealed settings, the agent log, the
    operator file, the push record, the run log, the record of the diagnostic
-   report, the five lock files, and any temporary file that a stopped run left.
+   report, the six lock files, and any temporary file that a stopped run left.
 3. `~/.brainmaker` itself, when nothing else is left in it.
 
 The outbox stays, with every note in it, and the run says how many notes were

@@ -408,6 +408,12 @@ impl Config {
         self.layout.report_lock_file()
     }
 
+    /// File that each `sync` shares until the files that `session-context`
+    /// reads are current.
+    pub fn session_lock_file(&self) -> PathBuf {
+        self.layout.session_lock_file()
+    }
+
     /// File that holds the removal key of the admin.
     pub fn removal_key_file(&self) -> PathBuf {
         self.layout.removal_key_file()

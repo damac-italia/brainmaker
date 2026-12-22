@@ -132,12 +132,6 @@ pub enum UpdateError {
 /// Version of this binary.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// How long a run waits for another run to finish replacing the program.
-///
-/// The download of a binary is the long step, so this matches the wait of the
-/// content install.
-const UPDATE_LOCK_WAIT: Duration = Duration::from_secs(30);
-
 /// One platform's build in the manifest.
 ///
 /// The struct carries no URL. The client derives the download address from its
@@ -269,10 +263,24 @@ impl Build {
     }
 }
 
+/// How long a run waits for another run to finish replacing the program.
+///
+/// The download of a binary is the long step, so this matches the wait of the
+/// content install.
+#[cfg(not(test))]
+const UPDATE_LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// The same wait in a test build, where a test holds the lock on purpose and
+/// waits for all of it.
+#[cfg(test)]
+const UPDATE_LOCK_WAIT: Duration = Duration::from_secs(1);
+
 /// Downloads `build` and puts it in place of the running binary.
 ///
 /// The function verifies the SHA-256 and runs the new binary with `--version`
-/// before it swaps. Returns the path it replaced.
+/// before it swaps. Returns the path it replaced. An update that fails leaves
+/// the previous program in place. When a failed swap on Windows cannot put it
+/// back, it stays beside that path as `.brainmaker-old.exe`.
 ///
 /// The function holds the update lock until it returns, so two runs never
 /// replace the program at once. It waits up to `UPDATE_LOCK_WAIT` for that
@@ -283,6 +291,18 @@ impl Build {
 /// update that reached only the file the user happened to run would leave
 /// every session on the old version.
 pub fn apply(
+    config: &Config,
+    latest: &str,
+    build: &Build,
+    log: &dyn Fn(&str),
+) -> Result<PathBuf, UpdateError> {
+    apply_to(&current_exe()?, config, latest, build, log)
+}
+
+/// [`apply`] for the program at `exe`. A test names a file of its own here,
+/// because the running program is the test binary.
+fn apply_to(
+    exe: &Path,
     config: &Config,
     latest: &str,
     build: &Build,
@@ -299,7 +319,6 @@ pub fn apply(
 
     let url = config.binary_url(latest, &platform_key());
 
-    let exe = current_exe()?;
     let directory = exe.parent().ok_or(UpdateError::NoParent)?;
 
     // The staged file must sit on the same filesystem as the executable,
@@ -313,7 +332,7 @@ pub fn apply(
     // Safe only because the update lock is held: no other run has a staged
     // file in this directory, so every file of this kind is stale.
     remove_leftovers(directory);
-    check_writable(directory, &exe)?;
+    check_writable(directory, exe)?;
 
     let result = (|| -> Result<(), UpdateError> {
         log(&format!("Downloading {url}"));
@@ -329,26 +348,108 @@ pub fn apply(
         verify_runs(&staged, latest)?;
         log(&format!("The new binary reports version {latest}."));
 
-        swap(&exe, &staged, &backup)?;
+        swap(exe, &staged, &backup)?;
         Ok(())
     })();
 
     if result.is_err() {
         let _ = fs::remove_file(&staged);
     }
-    let _ = fs::remove_file(&backup);
+    drop_backup(exe, &backup);
     result?;
 
     let installed = crate::link::installed_program(config.root());
-    if installed.is_file() && !crate::link::same_file(&exe, &installed) {
-        crate::link::copy_program(&exe, &installed)?;
-        log(&format!(
-            "Replaced {} too, which the SessionStart hook runs.",
-            installed.display()
-        ));
+    if installed.is_file() && !crate::link::same_file(exe, &installed) {
+        replace_installed_copy(exe, &installed, log)?;
     }
 
-    Ok(exe)
+    Ok(exe.to_path_buf())
+}
+
+/// Puts a copy of `exe` at `installed`, and reports it.
+fn replace_installed_copy(
+    exe: &Path,
+    installed: &Path,
+    log: &dyn Fn(&str),
+) -> Result<(), UpdateError> {
+    crate::link::copy_program(exe, installed)?;
+    log(&format!(
+        "Replaced {} too, which the SessionStart hook runs.",
+        installed.display()
+    ));
+    Ok(())
+}
+
+/// Replaces an older copy under the root with the running program.
+///
+/// An update can replace the program and then fail on the copy, and a person can
+/// start a newer download by hand. The hook runs the copy, so it would stay on the
+/// old version, and every later check says that nothing newer is published.
+///
+/// `build` is this platform's build in the signed manifest. The function installs
+/// the running program only when it has that checksum, and never over a newer copy.
+/// It creates no copy where none exists, because `link` alone does that.
+///
+/// Returns true when the copy was replaced.
+pub fn repair_installed_copy(
+    config: &Config,
+    build: &Build,
+    log: &dyn Fn(&str),
+) -> Result<bool, UpdateError> {
+    repair_copy_from(&current_exe()?, config, build, log)
+}
+
+/// [`repair_installed_copy`] for the program at `exe`, which a test names itself.
+fn repair_copy_from(
+    exe: &Path,
+    config: &Config,
+    build: &Build,
+    log: &dyn Fn(&str),
+) -> Result<bool, UpdateError> {
+    let installed = crate::link::installed_program(config.root());
+    // The hourly agent runs the copy itself, so it stops here at no cost.
+    if !installed.is_file() || crate::link::same_file(exe, &installed) {
+        return Ok(false);
+    }
+
+    let published = build.checksum()?;
+    if !copy_needs_repair(exe, &installed, &published)? {
+        return Ok(false);
+    }
+
+    let Some(_lock) = crate::lock::acquire(&config.update_lock_file(), UPDATE_LOCK_WAIT)? else {
+        return Err(UpdateError::Busy {
+            root: config.root().to_path_buf(),
+        });
+    };
+    // The run that held the lock can have replaced either file, even with a
+    // version that is newer than this program.
+    if !copy_needs_repair(exe, &installed, &published)? {
+        return Ok(false);
+    }
+
+    replace_installed_copy(exe, &installed, log)?;
+    Ok(true)
+}
+
+/// True when `exe` is the published build, and `installed` is neither that build
+/// nor a newer version.
+///
+/// The version of `exe` proves nothing: a development build carries the number of
+/// the last release, but it cannot open the sealed settings. A copy that does not
+/// run, or that prints anything but its version line, counts as damaged.
+fn copy_needs_repair(exe: &Path, installed: &Path, published: &str) -> Result<bool, UpdateError> {
+    if crate::digest::sha256_of(installed)? == published
+        || crate::digest::sha256_of(exe)? != published
+    {
+        return Ok(false);
+    }
+
+    let newer = version_line(installed).is_ok_and(|line| {
+        line.strip_prefix("brainmaker ")
+            .is_some_and(|copy| version::validate(copy) && version::is_newer(copy, CURRENT_VERSION))
+    });
+    Ok(!newer)
 }
 
 /// The command that installs the update, as the reader can type it.
@@ -364,11 +465,23 @@ pub fn self_update_command() -> String {
 
 /// Puts `staged` at `exe`.
 ///
-/// The function moves the current binary to `backup` first. A running process
-/// keeps its open image, so this is safe while brainmaker itself runs. If
-/// the second rename fails, the function restores the old binary.
+/// One rename replaces the program, so a run that is killed or that fails here
+/// leaves either the old program at `exe` or the new one, and never none. A
+/// running process keeps its open image, so this is safe while brainmaker
+/// itself runs. Only the version for other systems writes a backup.
+#[cfg(unix)]
+fn swap(exe: &Path, staged: &Path, _backup: &Path) -> Result<(), FileError> {
+    fs::rename(staged, exe).between("move", staged, exe)
+}
+
+/// Puts `staged` at `exe`.
+///
+/// Windows cannot rename a file over a running program, but it can rename the
+/// running program away. So the function moves the current binary to `backup`
+/// first. If the second rename fails, the function restores the old binary.
+#[cfg(not(unix))]
 fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<(), FileError> {
-    let _ = fs::remove_file(backup);
+    drop_backup(exe, backup);
 
     fs::rename(exe, backup).between("move", exe, backup)?;
 
@@ -378,6 +491,14 @@ fn swap(exe: &Path, staged: &Path, backup: &Path) -> Result<(), FileError> {
     }
 
     Ok(())
+}
+
+/// Removes the previous program, unless it is the only one left: a swap can
+/// fail, and its restore can fail too.
+fn drop_backup(exe: &Path, backup: &Path) {
+    if exe.exists() {
+        let _ = fs::remove_file(backup);
+    }
 }
 
 /// Resolves the path of the running binary, and follows symbolic links.
@@ -444,31 +565,35 @@ fn set_executable(path: &Path) -> Result<(), UpdateError> {
 /// already passed the checksum, and it is the file we are about to make the
 /// user's binary, so running it adds no new trust.
 fn verify_runs(staged: &Path, expected_version: &str) -> Result<(), UpdateError> {
-    let output = std::process::Command::new(staged)
+    let reported = version_line(staged)?;
+    if !reports_version(&reported, expected_version) {
+        return Err(UpdateError::OtherVersion {
+            expected: expected_version.to_string(),
+            reported,
+        });
+    }
+
+    Ok(())
+}
+
+/// Runs `program --version`, and returns the line that it prints.
+fn version_line(program: &Path) -> Result<String, UpdateError> {
+    let output = std::process::Command::new(program)
         .arg("--version")
         .output()
         .map_err(|source| UpdateError::DoesNotRun {
-            path: staged.to_path_buf(),
+            path: program.to_path_buf(),
             source,
         })?;
 
     if !output.status.success() {
         return Err(UpdateError::Exited {
-            path: staged.to_path_buf(),
+            path: program.to_path_buf(),
             status: output.status,
         });
     }
 
-    let reported = String::from_utf8_lossy(&output.stdout);
-    let reported = reported.trim();
-    if !reports_version(reported, expected_version) {
-        return Err(UpdateError::OtherVersion {
-            expected: expected_version.to_string(),
-            reported: reported.to_string(),
-        });
-    }
-
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// True when `output` is the line that `brainmaker --version` prints for
@@ -482,6 +607,9 @@ fn reports_version(output: &str, expected_version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::Instant;
+
     use super::*;
     use crate::cause::chain;
     use crate::testutil::{self, Route, Server, Signer};
@@ -769,5 +897,303 @@ mod tests {
         assert!(dir.join("notes.txt").exists());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_backup_stays_while_the_program_is_missing() {
+        let dir = testutil::temp_dir("update-backup");
+        let exe = dir.join("brainmaker");
+        let backup = dir.join(".brainmaker-old");
+        fs::write(&backup, b"old").unwrap();
+
+        drop_backup(&exe, &backup);
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+
+        fs::write(&exe, b"new").unwrap();
+        drop_backup(&exe, &backup);
+        assert!(!backup.exists());
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A program that reports the version 9.9.9.
+    #[cfg(unix)]
+    const SCRIPT: &str = "#!/bin/sh\necho 'brainmaker 9.9.9'\n";
+
+    /// A program to replace, in a directory of its own outside the root, and a
+    /// server that offers another one as version 9.9.9.
+    #[cfg(unix)]
+    struct Installed {
+        dir: PathBuf,
+        exe: PathBuf,
+        config: Config,
+        /// Every file that [`Installed::put`] wrote, to build `dir` again.
+        files: Vec<(PathBuf, &'static str)>,
+        _server: Server,
+    }
+
+    #[cfg(unix)]
+    impl Installed {
+        fn offered(program: &str) -> Self {
+            let server = Server::start(vec![Route::get(
+                &format!("/software/brainmaker-9.9.9-{}", platform_key()),
+                program,
+            )]);
+            let dir = testutil::temp_dir("update-apply");
+            let exe = dir.join("programs").join("brainmaker");
+            let mut installed = Self {
+                config: Config::for_test(&dir.join("root"), &server.base()),
+                dir,
+                exe: exe.clone(),
+                files: Vec::new(),
+                _server: server,
+            };
+            installed.put(exe, "old");
+            installed
+        }
+
+        /// Writes a file that is there before the update runs.
+        fn put(&mut self, path: PathBuf, text: &'static str) {
+            self.files.push((path, text));
+            self.write_files();
+        }
+
+        fn write_files(&self) {
+            for (path, text) in &self.files {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+        }
+
+        /// Runs the update with a manifest that names the digest of `described`.
+        ///
+        /// Another test that starts a process at the wrong moment gives its
+        /// child a copy of the open staged file, and holds it for a moment. The
+        /// system then refuses to run that file with `ExecutableFileBusy`. So
+        /// that one error, and no other, starts the update again, for a few
+        /// seconds at most. A failed try removes files, so each new try starts
+        /// from a directory that is built again.
+        fn update(&self, described: &str) -> Result<PathBuf, UpdateError> {
+            let build = Build {
+                sha256: testutil::sha256_hex(described.as_bytes()),
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let result = apply_to(&self.exe, &self.config, "9.9.9", &build, &|_| {});
+                let busy = matches!(
+                    &result,
+                    Err(UpdateError::DoesNotRun { source, .. })
+                        if source.kind() == std::io::ErrorKind::ExecutableFileBusy
+                );
+                if !busy || Instant::now() >= deadline {
+                    return result;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                fs::remove_dir_all(&self.dir).unwrap();
+                self.write_files();
+            }
+        }
+
+        /// Checks that the program holds `expected`, and that no other file is
+        /// in its directory.
+        fn holds_only(&self, expected: &str) {
+            assert_eq!(fs::read_to_string(&self.exe).unwrap(), expected);
+            let names: Vec<_> = fs::read_dir(self.exe.parent().unwrap())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, ["brainmaker"]);
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_replaces_the_program_and_leaves_no_file_behind() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut installed = Installed::offered(SCRIPT);
+        // An older version of brainmaker can have left its backup.
+        installed.put(installed.exe.with_file_name(".brainmaker-old"), "older");
+
+        let replaced = installed.update(SCRIPT).unwrap();
+
+        assert_eq!(replaced, installed.exe);
+        installed.holds_only(SCRIPT);
+        let mode = fs::metadata(&installed.exe).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_replaces_the_copy_that_the_hook_runs() {
+        let mut installed = Installed::offered(SCRIPT);
+        let copy = crate::link::installed_program(installed.config.root());
+        installed.put(copy.clone(), "old");
+
+        installed.update(SCRIPT).unwrap();
+
+        installed.holds_only(SCRIPT);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), SCRIPT);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_with_another_checksum_keeps_the_program() {
+        let installed = Installed::offered(SCRIPT);
+
+        let error = installed.update("another program").unwrap_err();
+
+        assert!(matches!(error, UpdateError::Digest(_)), "got {error:?}");
+        installed.holds_only("old");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_that_reports_another_version_keeps_the_program() {
+        let program = "#!/bin/sh\necho 'brainmaker 9.9.8'\n";
+        let installed = Installed::offered(program);
+
+        let error = installed.update(program).unwrap_err();
+
+        assert!(
+            matches!(error, UpdateError::OtherVersion { .. }),
+            "got {error:?}"
+        );
+        installed.holds_only("old");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_that_exits_with_a_failure_keeps_the_program() {
+        let program = "#!/bin/sh\necho 'brainmaker 9.9.9'\nexit 3\n";
+        let installed = Installed::offered(program);
+
+        let error = installed.update(program).unwrap_err();
+
+        assert!(matches!(error, UpdateError::Exited { .. }), "got {error:?}");
+        installed.holds_only("old");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_update_waits_for_no_second_update() {
+        let installed = Installed::offered(SCRIPT);
+        let _held = crate::lock::acquire(&installed.config.update_lock_file(), Duration::ZERO)
+            .unwrap()
+            .expect("nothing else holds the lock");
+
+        let error = installed.update(SCRIPT).unwrap_err();
+
+        assert!(matches!(error, UpdateError::Busy { .. }), "got {error:?}");
+        installed.holds_only("old");
+    }
+
+    /// The program that the repair tests run, which the manifest names.
+    #[cfg(unix)]
+    const PUBLISHED: &str = "#!/bin/sh\necho 'the published build'\n";
+
+    /// Repairs a copy that holds `copy`, or no copy at all, with a manifest that
+    /// names the digest of `described`. Returns the answer of the repair and what
+    /// the copy holds afterwards.
+    #[cfg(unix)]
+    fn repair(copy: Option<&str>, described: &str) -> (bool, Option<String>) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = testutil::temp_dir("update-repair");
+        let config = Config::for_test(&dir.join("root"), "http://127.0.0.1:9");
+        fs::create_dir_all(config.root()).unwrap();
+        let exe = dir.join("brainmaker");
+        fs::write(&exe, PUBLISHED).unwrap();
+
+        let installed = crate::link::installed_program(config.root());
+        if let Some(text) = copy {
+            fs::create_dir_all(installed.parent().unwrap()).unwrap();
+            fs::write(&installed, text).unwrap();
+            fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until_it_can_run(&installed);
+        }
+
+        let build = Build {
+            sha256: testutil::sha256_hex(described.as_bytes()),
+        };
+        let repaired = repair_copy_from(&exe, &config, &build, &|_| {}).unwrap();
+
+        let after = fs::read_to_string(&installed).ok();
+        fs::remove_dir_all(&dir).unwrap();
+        (repaired, after)
+    }
+
+    /// Waits while a child of another test holds `program` open for writing, as
+    /// [`Installed::update`] explains. The repair would take that for damage.
+    #[cfg(unix)]
+    fn wait_until_it_can_run(program: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(
+            version_line(program),
+            Err(UpdateError::DoesNotRun { source, .. })
+                if source.kind() == std::io::ErrorKind::ExecutableFileBusy
+        ) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_current_program_replaces_an_older_copy() {
+        let older = "#!/bin/sh\necho 'brainmaker 0.0.1'\n";
+
+        let (repaired, copy) = repair(Some(older), PUBLISHED);
+
+        assert!(repaired);
+        assert_eq!(copy.as_deref(), Some(PUBLISHED));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_current_program_replaces_a_copy_that_does_not_run() {
+        let (repaired, copy) = repair(Some("\u{1}no program"), PUBLISHED);
+
+        assert!(repaired);
+        assert_eq!(copy.as_deref(), Some(PUBLISHED));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_newer_copy_stays() {
+        let newer = "#!/bin/sh\necho 'brainmaker 99.0.0'\n";
+
+        let (repaired, copy) = repair(Some(newer), PUBLISHED);
+
+        assert!(!repaired);
+        assert_eq!(copy.as_deref(), Some(newer));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_program_that_the_manifest_does_not_name_is_not_installed() {
+        let older = "#!/bin/sh\necho 'brainmaker 0.0.1'\n";
+
+        let (repaired, copy) = repair(Some(older), "another program");
+
+        assert!(!repaired);
+        assert_eq!(copy.as_deref(), Some(older));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn no_copy_appears_where_link_never_ran() {
+        let (repaired, copy) = repair(None, PUBLISHED);
+
+        assert!(!repaired);
+        assert_eq!(copy, None);
     }
 }

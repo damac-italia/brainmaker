@@ -2,7 +2,7 @@
 title = "Architecture"
 kind = "reference"
 aliases = ["architecture", "modules", "boundaries", "data-model"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["INDEX.md", "server-api.md", "flow.md", "security.md", "adr/INDEX.md", "man/brainmaker-sign.md"]
 +++
 
@@ -18,7 +18,7 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 |---|---|---|
 | `main` | Entry point: picks the command, prints the help, the version, the session context, the final error line, and the lines of the `log` closure; the files below `src/commands/` print the rest | `cause`, `cli`, `commands`, `config`, `diagnostics`, `link`, `selfupdate` |
 | `cli` | Argument parsing, the check that each option applies to the command, and the help text | none |
-| `commands` | The command layer: runs each command, prints its result, and joins the command errors for `main` | `admin`, `auth`, `cause`, `cli`, `config`, `diagnostics`, `link`, `outbox`, `remote`, `removal`, `schedule`, `secretstore`, `selfupdate`, `signature`, `state`, `sync`, `uninstall`, `serde_json` |
+| `commands` | The command layer: runs each command, prints its result, holds the shared session lock over the content, skills, and outbox steps of `sync`, and joins the command errors for `main` | `admin`, `auth`, `cause`, `cli`, `config`, `diagnostics`, `link`, `lock`, `outbox`, `remote`, `removal`, `schedule`, `secretstore`, `selfupdate`, `signature`, `state`, `sync`, `uninstall`, `serde_json` |
 | `config` | Settings load, the import check, the root and every path under it (`Layout`), route and URL building, credential checks, size limits, hash validation | `auth`, `files`, `provision`, `secretstore`, `url` |
 | `auth` | The OAuth2 client-credentials exchange, the bound on the token lifetime, the access token cache with one token per scope, and the `invalid_scope` error | `config`, `provision`, `remote`, `ureq`, `serde_json` |
 | `url` | URL origin parsing, and the rule that a base URL must use TLS except for a loopback host | none |
@@ -33,11 +33,11 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `sync` | The update flow: compare versions, download, extract, swap the content directory, write the state, and return a removal order in place of an install | `archive`, `cause`, `config`, `digest`, `files`, `lock`, `outbox`, `remote`, `removal`, `state` |
 | `archive` | Zip extraction and its safety checks | `config`, `files`, `zip` |
 | `state` | `state.json` read and atomic write | `files`, `serde_json` |
-| `lock` | The exclusive file lock under the root that keeps two runs from doing the same work at once: install, update, push, diagnostic report, or admin collection | `files` |
+| `lock` | The file locks under the root: the exclusive locks that keep two runs from doing the same work at once for install, update, push, diagnostic report, and admin collection, and the shared lock that `sync` holds and `session-context` waits for | `files` |
 | `selfupdate` | The software check and update: envelope and manifest parse, platform build choice, checksum, binary swap, and the replacement of the copy under the root | `config`, `digest`, `files`, `link`, `lock`, `remote`, `signature`, `version`, `serde_json` |
 | `signature` | Ed25519 check of a manifest, a content release, or a removal order, and the three trusted key lists | `ring` |
 | `digest` | SHA-256 over a file, and the checked form of a digest string | `files`, `ring` |
-| `link` | Write and remove the bridge to `~/.claude`: the skill links, the hook, the marked block, the session context, the shell quoting of the hook command, the binary copy under the root, the outbox directory, the hourly macOS `LaunchAgent`, the role check that leaves the admin's Claude unconnected, and the read of which pieces of the bridge are there | `auth`, `config`, `files`, `outbox`, `schedule`, `serde_json` |
+| `link` | Write and remove the bridge to `~/.claude`: the skill links and their refresh after a content step, the hook, the marked block, the session context, the wait for a running `sync` before the session context reads a file, the shell quoting of the hook command, the binary copy under the root, the outbox directory, the hourly macOS `LaunchAgent`, the role check that leaves the admin's Claude unconnected, and the read of which pieces of the bridge are there | `auth`, `config`, `files`, `lock`, `outbox`, `schedule`, `serde_json` |
 | `schedule` | Write, load, unload, and remove the hourly macOS `LaunchAgent`, and remove it from a run that it started | `cause`, `files` |
 | `version` | Version string comparison and validation | none |
 | `uninstall` | Remove the bridge, what `brainmaker` wrote under the root, and then the root. The outbox stays, unless a removal order says that it goes. | `cause`, `config`, `files`, `link`, `outbox`, `schedule`, `secretstore`, `state` |
@@ -59,7 +59,7 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `commands::push` | The `push` command: sends the notes in the outbox to the server now. |
 | `commands::self_update` | The `self-update` command: checks the software manifest and replaces this build. |
 | `commands::status` | The `status` command and the lines it prints about this machine. |
-| `commands::sync` | The `sync` command: the content step, the outbox steps, the diagnostic report, the software check, and removal orders. |
+| `commands::sync` | The `sync` command: takes the shared lock on `.session.lock` over the content step, the skill step (`skills_step`), and the outbox steps, releases it before the diagnostic report and the software check, and handles removal orders. |
 | `commands::uninstall` | The `uninstall` command: removes brainmaker from this machine. |
 | `config::credentials` | What the client-credentials grant needs (`Credentials`), and the checks on each value (`CredentialError`). |
 | `config::error` | The errors of the configuration (`ConfigError`, `ValueError`), and the invalid content hash (`InvalidHash`). |
@@ -70,13 +70,13 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `diagnostics::report` | The diagnostic report: what it holds, when it goes, and how it is sent. |
 | `diagnostics::run_log` | The run log: the lines that one command writes about what it did, the file that holds them, the cut that keeps the newest part, and the read that returns only valid events. |
 | `diagnostics::state` | The state of this machine, read from its files alone, and the places outside the root where `link` writes. |
-| `link::bridge` | What the bridge to the content directory currently looks like: the hook, the marked block, and the skill links. |
+| `link::bridge` | What the bridge to the content directory currently looks like: the hook, the marked block, and the skill links. `hook_runs` says whether the hook is the one of a given root. |
 | `link::briefing` | The marked block in the user's `CLAUDE.md`: writes and removes that block, and refuses a damaged one. |
-| `link::context` | The session context that the hook prints at every session start: the header, the outbox section with the format of a note and the rejected notes, and the content files, which share the room left under one limit. |
+| `link::context` | The session context that the hook prints at every session start: the header, the outbox section with the format of a note and the rejected notes, and the content files, which share the room left under one limit. Before it reads a file, `wait_for_sync` waits for a `sync` holding `.session.lock` to release it. |
 | `link::files` | Reads and atomic writes of the files that this module manages: a write keeps the mode of the file and follows a symbolic link at its path. |
 | `link::program` | The copy of this binary under the root, and the shell command that names it: the hook and the scheduled agent run that copy. |
 | `link::settings` | The `SessionStart` hook in the user's `settings.json`: adds the hook, finds its entries, and removes it again. |
-| `link::skills` | The symbolic links from the user's Claude configuration to the shipped skills: links them, removes them, and removes a link without touching its target. |
+| `link::skills` | The symbolic links from the user's Claude configuration to the shipped skills: links them, removes them, and removes a link without touching its target. `prune_skills` removes a link into the content whose skill the content no longer ships, and leaves a real directory and a link to another target untouched. |
 | `outbox::counts` | The counts and report headers: how many notes wait, how many were rejected, how many were sent, the rejected notes newest first, and what `content/latest` reports. |
 | `outbox::note` | The note rules: the note name, the frontmatter, and the checks that a note body must pass before push sends it. |
 | `outbox::operator` | The operator file: asks the server which operator this client belongs to, and reads the name back for Claude. |
@@ -97,11 +97,11 @@ graph LR
     archive --> config & files
     auth --> config & provision & remote
     cause --> auth & link & outbox & remote & removal & selfupdate & signature & sync
-    commands --> admin & auth & cause & cli & config & diagnostics & link & outbox & remote & removal & schedule & secretstore & selfupdate & signature & state & sync & uninstall
+    commands --> admin & auth & cause & cli & config & diagnostics & link & lock & outbox & remote & removal & schedule & secretstore & selfupdate & signature & state & sync & uninstall
     config --> auth & files & provision & secretstore & url
     diagnostics --> auth & cause & config & link & lock & outbox & remote & schedule & selfupdate & state & sync
     digest --> files
-    link --> auth & config & files & outbox & schedule
+    link --> auth & config & files & lock & outbox & schedule
     lock --> files
     main --> cause & cli & commands & config & diagnostics & link & selfupdate
     outbox --> auth & cause & config & files & lock & remote & selfupdate & state
@@ -169,19 +169,20 @@ No error type can be serialized, so the report takes a `cause::Failure`, which h
 ├── .diagnostics.lock   the lock that sync holds while it sends the diagnostic report
 ├── .lock               the install lock that sync holds
 ├── .outbox.lock        the push lock that sync and push hold
+├── .session.lock       the shared lock that sync holds and session-context waits for
 ├── .update.lock        the update lock that self-update holds
 └── state.json          {"hash": "...", "updated_at_unix": ..., "sequence": ...}
 ```
 
 `bin/brainmaker` appears only after `link` has run. `unlink` leaves it in place, because removing the file a running hook names would break a session that is already open. `uninstall` removes it, together with the rest of this tree that `brainmaker` wrote, except the outbox unless a removal order says that it goes.
 
-`brainmaker` also creates `.staging/`, `.trash/`, and `.download.zip` under the root while it works, and removes all three before it exits, on success and on failure alike. `content/` is replaced on every update, so keep your own files elsewhere. `sync` holds an exclusive lock on `.lock` while it installs, and `self-update` holds one on `.update.lock` while it replaces the program. Both files stay in the root between runs, and `uninstall` removes them.
+`brainmaker` also creates `.staging/`, `.trash/`, and `.download.zip` under the root while it works, and removes all three before it exits, on success and on failure alike. The one exception is `.trash/` while `content/` is missing: it then holds the only copy of the content, and the next `sync` puts it back. `content/` is replaced on every update, so keep your own files elsewhere. `sync` takes a shared lock on `.session.lock` before the content step. It tries once, never waits, and ignores an error, and several `sync` runs can share the lock. It holds it over the content step, the skills step, and the outbox steps, and releases it before the diagnostic report and the software check, or before it obeys a removal order ([ADR-0021](adr/0021-session-context-waits-for-sync.md)). `session-context` waits for this lock: it looks up to 500 ms for a `sync` that holds it, then goes on as soon as none does, at most 10 seconds in total. `sync` also holds an exclusive lock on `.lock` while it installs, and `self-update` holds one on `.update.lock` while it replaces the program. The six lock files stay in the root between runs, and `uninstall` removes them.
 
 `operator` and `push.json` are written through a temporary file, `operator.tmp` and `push.json.tmp`, and a rename. `push` writes `push.json` and the reason file beside each rejected note, moves the notes, and writes no other file: it never writes `state.json`, whose only writer is `sync` under `.lock`.
 
 `diagnostics.json` is written the same way, through `diagnostics.json.tmp`. `diagnostics.jsonl` grows by one append for each run that leaves a line, and a cut writes the newest part through `diagnostics.jsonl.tmp` and a rename.
 
-`self-update` writes `.brainmaker-probe-<pid>`, `.brainmaker-update-<pid>`, and `.brainmaker-old` beside the binary, and removes them before it exits. On Windows the last two carry the `.exe` suffix. A run that is killed cannot remove its files, so the next `self-update` removes every `.brainmaker-probe-*` and `.brainmaker-update-*` file in that directory once it holds the update lock. That cleanup leaves every other file in that directory as it is.
+`self-update` writes `.brainmaker-probe-<pid>` and `.brainmaker-update-<pid>` beside the binary, and removes them before it exits. On Windows the second one carries the `.exe` suffix. Only Windows also writes `.brainmaker-old.exe`, the previous program. It stays until the next update, because Windows refuses to delete a running program. A run that is killed cannot remove its files, so the next `self-update` removes every `.brainmaker-probe-*` and `.brainmaker-update-*` file in that directory once it holds the update lock. That cleanup leaves every other file in that directory as it is.
 
 ### `state.json`
 

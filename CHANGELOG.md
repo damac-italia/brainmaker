@@ -5,10 +5,16 @@ All notable changes to `brainmaker` are recorded here.
 ## Unreleased
 
 - `push` now checks that a note is still the same unchanged regular file before moving it to `sent/` or `rejected/`, leaves a note that changes while it is read or sent in `outbox/` for the next run, and records a file move error on one note without stopping the other notes.
+- `admin pull-outbox` now flushes the target directory on Unix before acknowledging a page of notes, so a power loss after acknowledgement does not lose a note the server no longer offers. It also ends the run with an error when the server offers a page holding only notes already acknowledged in the same run, instead of looping, and logs a notice when the 1000-note limit ends a run.
+- At the start of a session, `session-context` now waits up to 10 seconds for a running `sync`, so a new briefing, operator name, or rejected note reaches Claude in that session and not in the next one. Claude Code starts both commands together, and `session-context` used to read the files while `sync` still changed them. With no `sync` running, the command takes 500 ms longer. `uninstall` also removes the new lock file, `.session.lock`.
+- `admin pull-outbox` now always writes `author` and `review_flags` right after the opening `---` of a note, and drops every other line of the two keys. Before, a key that was present was replaced where it stood, so a note with an open quote above it could hide both keys, and the review flags with them, from a YAML reader. A note whose frontmatter holds a line break other than LF or CRLF, such as a lone carriage return, now stays on the server, because it could override the flags.
+- On a machine with the `SessionStart` hook, `sync` now links each new skill of a content release and removes the link of each dropped skill under `~/.claude/skills`, so a new skill reaches Claude without running `link` again. `link` removes a stale skill link too. `--quiet` hides the lines that report each link.
 - An empty `BRAINMAKER_CONFIG` environment variable now counts as absent, matching every other configuration variable, instead of failing as a path that is not a file.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.
 - Test assertions and two notices now use the forms that clippy 1.100 asks for. No command, option, output, or exit code changed.
+- A failed or stopped swap no longer costs a machine its program or its content. On Linux and macOS, `self-update` replaces the program with one rename, so a killed run leaves the old program or the new one. On every system, `self-update` keeps the previous program while no program is in place, and `sync` keeps the previous content in `.trash/` until `content/` exists again.
+- A `self-update` that finds itself current now also replaces an older or damaged copy at `<root>/bin/brainmaker`, which the `SessionStart` hook runs. Before, a copy that one update failed to replace stayed on the old version until the next release. The run replaces the copy only when the running program is the published build, and never replaces a newer copy.
 
 ## 0.1.11 (2026-12-20)
 

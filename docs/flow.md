@@ -188,10 +188,14 @@ sequenceDiagram
 
 Steps:
 
-1. `sync::sync` creates the root directory.
+1. `commands::sync::sync_command` takes the shared lock on `<root>/.session.lock`
+   through `lock::share` before the content step. `lock::share` creates the
+   root directory and the lock file. `sync` tries the lock once, never waits,
+   and ignores an error. Several `sync` runs can share the lock. The content
+   step, `sync::sync`, also creates the root directory.
 2. `sync::sync` restores content that a stopped run left in `.trash/`, through
    `sync::restore_stranded`. It acts only when `content/` is missing, `.trash/` is a
-   directory, and the install lock is free at once.
+   directory, and the install lock is free at once. Step 7 tries again when it is not.
 3. `sync::sync` reads the signed content release, with the three headers that
    `outbox::report_headers` builds: the platform, the installed hash or `none`, and the
    count of notes that wait. `remote::latest_release` checks
@@ -212,29 +216,48 @@ Steps:
 7. `sync::sync` takes the exclusive lock on `.lock`, and waits up to 30 seconds
    for another run to release it. When the lock is still held, `sync::sync`
    returns `Busy` if content is installed and `--force` was not given, and an error otherwise.
+   With the lock held, `sync::restore_from_trash` renames `.trash/` to `content/` when
+   `content/` is missing, because the run that held the lock may have been killed inside its swap.
+   If that rename fails, `sync` returns the error and deletes nothing.
 8. `sync::sync` reads `state.json` again, because the run that held the lock may
    have installed a release. It returns `UpToDate` when it installed this one, and
    applies the order rule again to the state as it stands now.
 9. `sync::sync` picks the sequence to record. A reinstall of the installed hash
    keeps the higher of the installed and the offered sequence.
 10. `sync::install` clears `.staging`, `.trash`, and `.download.zip` left by a run
-    that failed between steps.
+    that failed between steps. It clears `.trash` only when `content/` exists.
 11. `sync::install` streams the archive to `.download.zip`, stopping at 512 MiB.
 12. `sync::install` compares the byte count and the SHA-256 against the signed
     release, before the extractor opens the file.
 13. `sync::install` extracts to `.staging`. Rejected entries are counted, not fatal;
     the log line reads `Skipped N unsafe archive entries.`
 14. `sync::install` swaps the directories.
-15. `sync::install` removes the three temporary paths, on success and on failure
-    alike.
+15. `sync::clear_temporaries` removes the three temporary paths, on success and on
+    failure alike. It keeps `.trash` while `content/` is missing.
 16. `sync::install` writes `state.json` with the hash and the sequence, only after
-    the swap succeeded. The lock is released when `sync` returns.
-17. `commands::sync::sync_command` keeps the result of the content step. When it is a
-    removal order, it obeys it and ends the run there. Otherwise it runs the outbox
-    steps, which [Push](#push) describes, then writes the lines of this run to the run
-    log and sends the diagnostic report when one is due, which
-    [Diagnostic report](#diagnostic-report) describes. Only then does it return a
-    content error.
+    the swap succeeded. The install lock is released when `sync::sync` returns.
+17. The shared lock on `.session.lock` stays held across the content step, the
+    skills step, and the outbox steps. `commands::sync::sync_command` keeps the
+    result of the content step. When it is `Removal`, it releases the lock and
+    obeys the order, ending the run there. When it is `Updated` or
+    `UpToDate`, `commands::sync::skills_step` refreshes the skill links before the
+    outbox steps. `link::refresh_skills` changes nothing unless
+    `link::bridge::hook_runs` finds the `SessionStart` hook of this root in
+    `settings.json`. It then takes `.lock` without waiting, and changes nothing when
+    another run holds it, because that run swaps the content and refreshes the links
+    itself. Under the lock, `link::skills::prune_skills` removes each link into the
+    content whose skill the content no longer ships, and `link::skills::link_skills`
+    links each new skill. A user's own skill directory and a link to a
+    place outside the content directory stay untouched. `commands::sync::skills_step`
+    prints `Linked the skill <name>.` or `Unlinked the skill <name>.` for each change;
+    `--quiet` hides those lines. A failure prints `notice: cannot link the skills: ...`,
+    which `--quiet` also hides, and never changes the exit code. The step adds no
+    run-log event and no report field. It does not run after a content step that
+    failed, was `Busy`, or was `Unreachable`. `commands::sync::sync_command` then runs
+    the outbox steps, which [Push](#push) describes. After those steps it releases
+    the shared lock, writes the lines of this run to the run log, and sends the
+    diagnostic report when one is due, which [Diagnostic report](#diagnostic-report)
+    describes. Only then does it return a content error.
 18. `commands::sync::sync_command` runs the software check unless `--no-update-check` was
     given.
 
@@ -246,8 +269,10 @@ Steps:
 2. Rename `.staging/` to `content/`.
 3. If step 2 fails and step 1 ran, rename `.trash/` back to `content/` and return the error.
 
-A run that is killed between steps 1 and 2 leaves no `content/`. Step 2 of the next `sync` renames
-`.trash/` back.
+A run that is killed between steps 1 and 2 leaves no `content/`, and so does a run whose rename in
+step 3 fails too. `.trash/` then holds the only copy of the content, and no run deletes it while
+`content/` is missing. The next `sync` renames it back, at its start or, when another run holds
+the lock then, as soon as it holds the lock itself.
 
 ### Failure paths in sync
 
@@ -445,7 +470,7 @@ sequenceDiagram
     selfupdate->>selfupdate: sha256_of(staged) == manifest sha256
     selfupdate->>staged: run --version
     staged-->>selfupdate: brainmaker <latest>
-    selfupdate->>selfupdate: swap(exe, staged, .brainmaker-old)
+    selfupdate->>selfupdate: swap(exe, staged, .brainmaker-old on Windows only)
     selfupdate->>link: copy_program(exe, <root>/bin/brainmaker)
 ```
 
@@ -461,6 +486,8 @@ Steps:
 5. `selfupdate::check` returns `UpToDate` when the manifest version is not
    newer. `--force` then reinstalls the same version, if the manifest has a build for this
    platform. A replayed older manifest therefore installs nothing, even with a valid signature.
+   Without `--force` and `--check`, `selfupdate::repair_installed_copy` then looks at
+   `<root>/bin/brainmaker`, and step 17 states when it replaces that copy.
 6. `selfupdate::check` looks up `<os>-<arch>`, for example `darwin-arm64`.
    A missing key yields `NewerElsewhere`, whose error names the keys that are present.
 7. `selfupdate::apply` rejects a checksum that is not 64 hexadecimal
@@ -482,15 +509,25 @@ Steps:
     `selfupdate::reports_version` requires the trimmed output to be exactly
     `brainmaker <version>`. This catches a build for the wrong architecture and a manifest that
     points at the wrong file.
-15. `selfupdate::apply` renames the running binary to `.brainmaker-old`,
-    then renames the staged file into place. A failure on the second rename restores the old
-    binary. A running process keeps its open image, so the swap is safe while `brainmaker` runs.
-16. `selfupdate::apply` removes the staged file on failure, and removes the
-    backup either way.
+15. `selfupdate::swap` puts the staged file in place. On Unix it is one rename over the running
+    binary, so a run that is killed here leaves either the old program or the new one. A running
+    process keeps its open image, so the swap is safe while `brainmaker` runs. Windows cannot
+    rename a file over a running program. There, `swap` renames the running binary to
+    `.brainmaker-old.exe`, then renames the staged file into place, and a failure on the second
+    rename restores the old binary. A run that is killed between the two leaves no program at its
+    path.
+16. `selfupdate::apply` removes the staged file on failure. `selfupdate::drop_backup` removes the
+    backup only when a program is in place, because the backup is the last copy otherwise. Windows
+    refuses to delete a program that runs, so the backup stays there until the next update.
 17. `selfupdate::apply` replaces `<root>/bin/brainmaker` as well, when that
     file exists and is not the file that ran. `link::same_file` decides that by canonical
     path. The `SessionStart` hook runs that copy, so an update that skipped it would leave every
-    session on the old version.
+    session on the old version. This step can fail after the swap, and a person can start a newer
+    download without `link`. So a run that step 5 ends repairs such a copy, under three
+    conditions: the running program has the SHA-256 that the signed manifest names for this
+    platform, the copy has another SHA-256, and the copy does not report a newer version. A copy
+    that does not run counts as damaged and is replaced. The repair takes the lock of step 8 and
+    checks the conditions again under it. A repair that fails makes the run fail.
 
 `--check` stops after step 6 and installs nothing.
 
@@ -602,8 +639,9 @@ Steps:
 5. `uninstall::uninstall` removes the bridge through `link::remove_bridge`, the
    code that `unlink` runs. The LaunchAgent goes first, before the program copy it runs.
 6. `uninstall::remove_root` lists `content/`, `.staging/`, `.trash/`,
-   `.download.zip`, `.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`,
-   `agent.log`, `operator`, `push.json`, `diagnostics.jsonl`, and `diagnostics.json` with their
+   `.download.zip`, `.lock`, `.session.lock`, `.update.lock`, `.outbox.lock`,
+   `.admin.lock`, `.diagnostics.lock`, `agent.log`, `operator`, `push.json`,
+   `diagnostics.jsonl`, and `diagnostics.json` with their
    temporary files, the program copy and every
    `bin/.brainmaker*` file, then the two temporary files and the two marks, in that order.
    `outbox/` is not in the list. Before the list, `uninstall::remove_root` counts
@@ -783,13 +821,14 @@ sequenceDiagram
     participant dir as DIR
     commands->>admin: pull_outbox(config, DIR, log)
     admin->>admin: DIR is a directory, take .admin.lock
-    loop until a page is empty or brings nothing to disk, or 1000 notes
+    loop until a page is empty, repeats only acked notes, brings nothing to disk, or 1000 notes
         admin->>auth: bearer(config, outbox:read)
         admin->>API: GET {base}/{admin outbox route}?limit=100
-        loop each note
+        loop each note not already acked in this run
             admin->>admin: check again, compare the SHA-256, stamp author and review_flags
             admin->>dir: temporary file, then hard link to <date>-<operator>-<name>
         end
+        admin->>dir: flush DIR (Unix)
         admin->>API: POST {base}/{admin outbox route}/ack, the notes on disk
     end
 ```
@@ -812,9 +851,12 @@ Steps of `admin pull-outbox`:
 7. `admin::pull_outbox::write_new` writes a flushed temporary file and hard-links it. A
    name that holds the same bytes counts as written, and a name that holds other bytes
    gets a number.
-8. `admin::pull_outbox` acknowledges the notes of the page that are on disk, and stops
-   the loop on an empty page, on a page that brings no note to disk, or after 1000
-   notes.
+8. `admin::pull_outbox` flushes `DIR` on Unix so the new file names reach the disk before
+   any acknowledgement, then acknowledges the notes of the page that are on disk. It skips
+   notes already acknowledged in this run and stops the loop on an empty page, on a page
+   that brings no note to disk, after 1000 notes (logging that more can wait), or with
+   `AdminError::OfferedAgain` when a non-empty page holds only notes this run already
+   acknowledged.
 9. A note that could not be written stays unacknowledged, and the command exits 1.
 
 `admin status` reads the fleet view through `admin::fleet`, which parses the JSON
