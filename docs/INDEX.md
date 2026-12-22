@@ -2,7 +2,7 @@
 title = "Documentation index"
 kind = "index"
 aliases = ["index", "docs", "table-of-contents"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["guide.md", "releasing.md", "server-api.md", "architecture.md", "flow.md", "security.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/INDEX.md", "design/scheduled-agent.md", "design/status-and-agent-health.md"]
 +++
 
@@ -48,7 +48,7 @@ Every file under `docs/` carries TOML frontmatter validated by
   sealed store guarantees and limits, trust boundaries, secret handling,
   input validation, size caps, dependency policy, and vulnerability reporting.
 - [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-20):
-  numbered decisions (`ADR-0001` through `ADR-0019`) and the ADR template.
+  numbered decisions (`ADR-0001` through `ADR-0020`) and the ADR template.
 
 ## Unbuilt proposals
 

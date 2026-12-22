@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -423,6 +423,12 @@ content key holder rather than anyone able to modify the API host. In addition,
 `link` registers only the `SessionStart` hook at user scope; `PreToolUse`,
 `PostToolUse`, `PreCompact`, and `Stop` hooks remain project-scoped so they do
 not fire on every tool call across unrelated repositories.
+
+On a machine whose `~/.claude/settings.json` holds the `SessionStart` hook of
+this root, `sync` links each new skill of a signed release without another
+`link` run and removes the link of a skill the release dropped. The same signed
+content already controls the linked skills and the briefing, so this gives the
+content key holder no new power. A machine without that hook gets no link.
 
 Because the hook and LaunchAgent pass commands to a shell, `link` double-quotes
 the binary path and root path, escaping `$`, backtick, `"`, and `\`, and

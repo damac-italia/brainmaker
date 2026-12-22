@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The `sync` command: the content step, the outbox steps, the diagnostic
-//! report, the software check, and removal orders.
+//! The `sync` command: the content step, the skills step, the outbox steps,
+//! the diagnostic report, the software check, and removal orders.
 
 use crate::auth;
 use crate::cause::chain;
 use crate::cli::{Args, Flag};
 use crate::config::Config;
 use crate::diagnostics;
+use crate::link;
 use crate::outbox;
 use crate::removal;
 use crate::selfupdate;
@@ -15,8 +16,8 @@ use crate::sync;
 
 use super::CommandError;
 
-/// `sync`: the content step, then the outbox steps, then the diagnostic
-/// report, then the software check.
+/// `sync`: the content step, then the skills step, then the outbox steps,
+/// then the diagnostic report, then the software check.
 ///
 /// The content result waits until the outbox steps and the report ran,
 /// because a failed content step does not stop them. It is returned after
@@ -38,6 +39,9 @@ pub(crate) fn sync_command(
         report(config, outcome, args.has(Flag::Quiet));
     }
     run.content(&result);
+    if let Ok(sync::Outcome::Updated { .. } | sync::Outcome::UpToDate { .. }) = &result {
+        skills_step(config, args.has(Flag::Quiet), log);
+    }
     outbox_steps(config, args.has(Flag::Quiet), log, &mut run);
     diagnostics_step(config, run, log);
     result?;
@@ -45,6 +49,33 @@ pub(crate) fn sync_command(
         report_software_check(config, args.has(Flag::Quiet));
     }
     Ok(())
+}
+
+/// Links the skills that the installed content ships, on a machine where
+/// `link` ran.
+///
+/// A failure is a notice and never changes the exit code. The step runs before
+/// the outbox steps because the hook stops `sync` after 60 seconds, and the
+/// network steps come later.
+fn skills_step(config: &Config, quiet: bool, log: &dyn Fn(&str)) {
+    let Some(claude) = diagnostics::places().claude else {
+        return;
+    };
+    match link::refresh_skills(config, &claude) {
+        Ok(report) => {
+            for name in &report.linked {
+                log(&format!("Linked the skill {name}."));
+            }
+            for name in &report.removed {
+                log(&format!("Unlinked the skill {name}."));
+            }
+        }
+        Err(error) => {
+            if !quiet {
+                eprintln!("notice: cannot link the skills: {}", chain(&error));
+            }
+        }
+    }
 }
 
 /// Obeys a removal order: removes brainmaker from this machine, and tells the
@@ -234,6 +265,24 @@ mod tests {
         }
     }
 
+    /// The routes of a server that publishes one signed release with the
+    /// `today` skill.
+    fn release_with_today(signer: &Signer) -> Vec<Route> {
+        let archive = crate::testutil::zip_of(&[
+            ("CLAUDE.md", b"# briefing"),
+            (".claude/skills/today/SKILL.md", b"---\nname: today\n---\n"),
+        ]);
+        let payload = serde_json::json!({
+            "hash": "a1b2c3d4",
+            "sha256": crate::testutil::sha256_hex(&archive),
+            "size_bytes": archive.len(),
+        });
+        vec![
+            Route::get("/content/latest", signer.envelope(&payload.to_string())),
+            Route::get("/content/a1b2c3d4.zip", archive),
+        ]
+    }
+
     #[test]
     fn sync_creates_the_outbox_asks_whoami_and_pushes() {
         let signer = Signer::new();
@@ -319,6 +368,82 @@ mod tests {
         assert!(config.outbox_dir().is_dir());
         // No token, so no whoami and no push.
         assert!(!paths(&server).iter().any(|p| p == "/whoami"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sync_links_a_skill_that_a_new_release_brings() {
+        let signer = Signer::new();
+        signer.trust();
+        let server = Server::start(release_with_today(&signer));
+        let dir = temp_dir("main-sync-link-skill");
+        let root = dir.join("root");
+        let claude = dir.join("claude");
+        let config = Config::for_test(&root, &server.base());
+        let prefix =
+            link::command_prefix(&link::installed_program(config.root()), Some(config.root()))
+                .unwrap();
+        let settings = serde_json::json!({
+            "hooks": {
+                "SessionStart": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": format!(
+                            "{prefix} sync --quiet --no-update-check # brainmaker-link"
+                        ),
+                        "timeout": 60
+                    }]
+                }]
+            }
+        });
+        fs::create_dir_all(&claude).unwrap();
+        fs::write(
+            claude.join("settings.json"),
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+        diagnostics::look_in_this_test(&claude, None);
+
+        sync_command(&config, &args(), &quiet).unwrap();
+
+        assert!(
+            claude
+                .join("skills")
+                .join("today")
+                .join("SKILL.md")
+                .is_file()
+        );
+        link::remove_link(&claude.join("skills").join("today")).unwrap();
+        assert!(fs::symlink_metadata(claude.join("skills").join("today")).is_err());
+
+        // The content is now up to date, and the link comes back.
+        sync_command(&config, &args(), &quiet).unwrap();
+
+        assert!(
+            claude
+                .join("skills")
+                .join("today")
+                .join("SKILL.md")
+                .is_file()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sync_links_nothing_where_link_never_ran() {
+        let signer = Signer::new();
+        signer.trust();
+        let server = Server::start(release_with_today(&signer));
+        let dir = temp_dir("main-sync-no-link");
+        let root = dir.join("root");
+        let claude = dir.join("claude");
+        let config = Config::for_test(&root, &server.base());
+        fs::create_dir_all(&claude).unwrap();
+        diagnostics::look_in_this_test(&claude, None);
+
+        sync_command(&config, &args(), &quiet).unwrap();
+
+        assert!(!claude.join("skills").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The symbolic links from the user's Claude configuration to the shipped
-//! skills. It links them, removes them, and removes a link without touching its
-//! target.
+//! skills. It links them, removes them, prunes links whose skill the content
+//! dropped, and removes a link without touching its target.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -62,6 +62,38 @@ pub(super) fn unlink_skills(
     claude: &Path,
     report: &mut Report,
 ) -> Result<(), LinkError> {
+    remove_links(content, claude, report, &|_| true)
+}
+
+/// Removes the links to skills that the installed content no longer ships.
+pub(super) fn prune_skills(
+    content: &Path,
+    claude: &Path,
+    report: &mut Report,
+) -> Result<(), LinkError> {
+    let source_root = content.join(".claude").join("skills");
+    // Only a directory that does not exist ships no skill. One that cannot be
+    // read is an error, or every link would look stale.
+    let shipped = match fs::symlink_metadata(&source_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        found => {
+            found.at("read", &source_root)?;
+            shipped_skills(&source_root)?
+        }
+    };
+    remove_links(content, claude, report, &|target| {
+        !shipped.values().any(|path| path == target)
+    })
+}
+
+/// Removes each link under `<claude>/skills` whose target starts with
+/// `content` and for which `goes` is true.
+fn remove_links(
+    content: &Path,
+    claude: &Path,
+    report: &mut Report,
+    goes: &dyn Fn(&Path) -> bool,
+) -> Result<(), LinkError> {
     let target_root = claude.join("skills");
     if !target_root.is_dir() {
         return Ok(());
@@ -78,7 +110,7 @@ pub(super) fn unlink_skills(
             continue;
         }
         // Only a link into the content directory is ours.
-        if fs::read_link(&path).is_ok_and(|target| target.starts_with(content)) {
+        if fs::read_link(&path).is_ok_and(|target| target.starts_with(content) && goes(&target)) {
             remove_link(&path).at("remove", &path)?;
             report
                 .removed
@@ -196,6 +228,40 @@ mod tests {
             fs::read_to_string(claude.join("skills").join("query").join("SKILL.md")).unwrap(),
             "mine\n"
         );
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn prunes_the_link_of_a_skill_that_the_content_dropped() {
+        let base = temp_dir("prune");
+        let content = base.join("content");
+        let claude = base.join("claude");
+        content_with_skills(&content, &["query", "today"]);
+        write(
+            &claude.join("skills").join("mine").join("SKILL.md"),
+            "mine\n",
+        );
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let mut linked = Report::default();
+        link_skills(&content, &claude, &mut linked).unwrap();
+        make_symlink(&outside, &claude.join("skills").join("other")).unwrap();
+        fs::remove_dir_all(content.join(".claude").join("skills").join("today")).unwrap();
+
+        let mut report = Report::default();
+        prune_skills(&content, &claude, &mut report).unwrap();
+
+        assert_eq!(report.removed, vec!["today".to_string()]);
+        assert!(fs::symlink_metadata(claude.join("skills").join("today")).is_err());
+        assert!(claude.join("skills").join("query").exists());
+        assert!(
+            claude
+                .join("skills")
+                .join("mine")
+                .join("SKILL.md")
+                .is_file()
+        );
+        assert!(fs::symlink_metadata(claude.join("skills").join("other")).is_ok());
         fs::remove_dir_all(&base).ok();
     }
 

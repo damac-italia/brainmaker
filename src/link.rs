@@ -14,7 +14,9 @@
 //!
 //! # What it writes
 //!
-//! 1. One symbolic link per shipped skill, under `~/.claude/skills`.
+//! 1. One symbolic link per shipped skill, under `~/.claude/skills`. `sync`
+//!    refreshes those links after its content step, so a release that adds or
+//!    drops a skill takes effect without another `link`.
 //! 2. A copy of this binary at `<root>/bin/brainmaker`, and a `SessionStart`
 //!    hook in `~/.claude/settings.json` that runs it by that full path, first
 //!    `sync --quiet --no-update-check` and then `session-context`. The copy
@@ -58,6 +60,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -84,7 +87,7 @@ use program::install_program;
 pub use program::{command_prefix, copy_program, installed_program, same_file};
 use settings::write_settings;
 pub(crate) use skills::remove_link;
-use skills::{link_skills, unlink_skills};
+use skills::{link_skills, prune_skills, unlink_skills};
 
 /// Marks every value this module writes into `settings.json`.
 ///
@@ -225,6 +228,7 @@ pub fn link(
 
     let mut report = Report::default();
     outbox::ensure_dir(config)?;
+    prune_skills(&content, claude, &mut report)?;
     link_skills(&content, claude, &mut report)?;
     let program = install_program(config)?;
     let prefix = command_prefix(&program, Some(config.root()))?;
@@ -235,6 +239,34 @@ pub fn link(
             schedule::install(agents, &prefix, config.root(), Runs::UpdateAndSync, log)?;
     }
     describe(&report, true, log);
+    Ok(report)
+}
+
+/// Brings the skill links in line with the installed content.
+///
+/// A machine runs `link` once, and every release can add or drop a skill, so
+/// `sync` calls this after its content step. It acts only where `link` wrote
+/// the hook of this root: the admin's install has none, and must get no link.
+pub fn refresh_skills(config: &Config, claude: &Path) -> Result<Report, LinkError> {
+    let Ok(prefix) = command_prefix(&installed_program(config.root()), Some(config.root())) else {
+        return Ok(Report::default());
+    };
+    if !bridge::hook_runs(claude, &prefix) {
+        return Ok(Report::default());
+    }
+    // Another run that holds this lock is swapping the content and refreshes
+    // the links itself. Without the lock, the swap could make every skill look
+    // gone.
+    let Some(_lock) = crate::lock::acquire(&config.lock_file(), Duration::ZERO)? else {
+        return Ok(Report::default());
+    };
+    let content = config.content_dir();
+    if !content.is_dir() {
+        return Ok(Report::default());
+    }
+    let mut report = Report::default();
+    prune_skills(&content, claude, &mut report)?;
+    link_skills(&content, claude, &mut report)?;
     Ok(report)
 }
 
@@ -492,6 +524,84 @@ mod tests {
         );
         assert!(!agent.contains(" sync "), "{agent}");
         assert!(!config.outbox_dir().exists());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_refresh_links_a_new_skill_and_drops_a_removed_one() {
+        let base = temp_dir("refresh-links");
+        let config = Config::for_test(&base, "http://127.0.0.1:9");
+        let claude = base.join("claude");
+        let content = config.content_dir();
+        let prefix =
+            command_prefix(&installed_program(config.root()), Some(config.root())).unwrap();
+        content_with_skills(&content, &["query", "today"]);
+        write_settings(&claude, Some(&prefix)).unwrap();
+        link_skills(&content, &claude, &mut Report::default()).unwrap();
+        fs::remove_dir_all(content.join(".claude").join("skills").join("today")).unwrap();
+        content_with_skills(&content, &["new"]);
+
+        let report = refresh_skills(&config, &claude).unwrap();
+
+        assert_eq!(report.linked, vec!["new".to_string()]);
+        assert_eq!(report.unchanged, vec!["query".to_string()]);
+        assert_eq!(report.removed, vec!["today".to_string()]);
+        assert!(claude.join("skills").join("new").join("SKILL.md").is_file());
+        assert!(
+            claude
+                .join("skills")
+                .join("query")
+                .join("SKILL.md")
+                .is_file()
+        );
+        assert!(fs::symlink_metadata(claude.join("skills").join("today")).is_err());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_refresh_changes_nothing_without_the_hook_of_this_root() {
+        let base = temp_dir("refresh-no-hook");
+        let config = Config::for_test(&base, "http://127.0.0.1:9");
+        let claude = base.join("claude");
+        let content = config.content_dir();
+        content_with_skills(&content, &["query"]);
+
+        let report = refresh_skills(&config, &claude).unwrap();
+        assert_eq!(report, Report::default());
+        assert!(!claude.join("skills").exists());
+
+        let other = base.join("other");
+        let prefix = command_prefix(&installed_program(&other), Some(&other)).unwrap();
+        write_settings(&claude, Some(&prefix)).unwrap();
+        let report = refresh_skills(&config, &claude).unwrap();
+        assert_eq!(report, Report::default());
+        assert!(!claude.join("skills").exists());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_refresh_changes_nothing_while_another_run_holds_the_install_lock() {
+        let base = temp_dir("refresh-locked");
+        let config = Config::for_test(&base, "http://127.0.0.1:9");
+        let claude = base.join("claude");
+        let content = config.content_dir();
+        let prefix =
+            command_prefix(&installed_program(config.root()), Some(config.root())).unwrap();
+        content_with_skills(&content, &["query", "today"]);
+        write_settings(&claude, Some(&prefix)).unwrap();
+        link_skills(&content, &claude, &mut Report::default()).unwrap();
+        fs::remove_dir_all(content.join(".claude").join("skills").join("today")).unwrap();
+        content_with_skills(&content, &["new"]);
+        let held = crate::lock::acquire(&config.lock_file(), Duration::ZERO)
+            .unwrap()
+            .unwrap();
+
+        let report = refresh_skills(&config, &claude).unwrap();
+
+        assert_eq!(report, Report::default());
+        assert!(fs::symlink_metadata(claude.join("skills").join("new")).is_err());
+        assert!(fs::symlink_metadata(claude.join("skills").join("today")).is_ok());
+        drop(held);
         fs::remove_dir_all(&base).ok();
     }
 

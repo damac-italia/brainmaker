@@ -3,7 +3,7 @@ title = "brainmaker(1)"
 kind = "man"
 section = 1
 aliases = ["brainmaker", "sync", "outbox", "admin-cli", "removal-order"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.env.md", "brainmaker-sign.md"]
 +++
 
@@ -49,7 +49,7 @@ The root holds the content, the sealed settings, the state file, the outbox, the
 
 | Command | Effect | Writes |
 |---|---|---|
-| `sync` | Update the content when the server has a newer version. The default when no command is given. Then ask the server for the operator name, send the notes in the outbox, and send the diagnostic report when one is due. When the server answers with a removal order for this client, remove brainmaker from this machine instead. | `content/`, `state.json`, `operator`, `outbox/`, `push.json`, `diagnostics.json` |
+| `sync` | Update the content when the server has a newer version. The default when no command is given. When the content step updated the content or found it current, and the `SessionStart` hook of this root is in `~/.claude/settings.json`, link each new skill and remove each link into the content whose skill the content no longer ships. Then ask the server for the operator name, send the notes in the outbox, and send the diagnostic report when one is due. When the server answers with a removal order for this client, remove brainmaker from this machine instead. | `content/`, `state.json`, `~/.claude/skills`, `operator`, `outbox/`, `push.json`, `diagnostics.json` |
 | `status` | Print the installed hash, the latest hash, both software versions, the operator, and the notes in the outbox. It changes nothing. | nothing |
 | `push` | Send the notes in the outbox now. | `outbox/`, `push.json` |
 | `admin pull-outbox <DIR>` | Write each note that waits on the server into `DIR`, and mark it as collected. | files in `DIR` |
@@ -78,7 +78,11 @@ Every command except `uninstall` loads settings. If no sealed store exists, the 
 
 `sync` is the default command. It reads the latest content hash route, compares it with `state.json`, and downloads and extracts the signed archive only when the server offers another hash. The content release must be signed by a key in `CONTENT_KEYS` and the archive's SHA-256 and size must match the signed payload before extraction. A release with another hash whose sequence is not higher than the installed one is refused and exits 1; `--force` installs it. Extraction goes through `.staging` and `.trash`, rejects escaping paths and symbolic links, caps one entry at 256 MiB, the total payload at 1024 MiB, and the archive at 512 MiB. One run holds `.lock` while installing content and waits up to 30 seconds for another run. A failed content step does not stop the outbox steps: they run first, and the content error is then returned.
 
-After the content step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs those steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
+After a content step that installed a release or found the installed content current, `sync` brings the skill links into line with the content before the outbox steps. It removes each link under `~/.claude/skills` that points into the content directory and whose skill the content no longer ships, then links each shipped skill that has no link yet. A user's own skill directory and a link to a place outside the content directory stay untouched. The step runs only when the `SessionStart` hook of this root is in `~/.claude/settings.json`; the administrator's machine has no hook and gets no link. `sync` never writes `settings.json` or `CLAUDE.md`.
+
+`sync` holds `.lock` while it refreshes the skill links. When another run holds the lock, `sync` skips the step without waiting, because that run swaps the content and refreshes the links itself. The step does not run after a content step that failed, was `Busy`, or was `Unreachable`. For each link it adds or removes, `sync` prints `Linked the skill <name>.` or `Unlinked the skill <name>.`; it prints nothing when there is no change, and `--quiet` hides those lines. A failure prints `notice: cannot link the skills: ...`, which `--quiet` also hides, and never changes the exit code. The step writes no run-log event and adds no field to the diagnostic report.
+
+After the content step and the skill step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs the outbox steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
 
 `self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
 
@@ -94,7 +98,7 @@ date; "<root>/bin/brainmaker" --dir "<root>" self-update --quiet; "<root>/bin/br
 
 ### Link and unlink
 
-`link` requires the content directory unless the credential is the admin's. For an operator credential, or a run with no credential, it writes five things: one symbolic link per shipped skill under `~/.claude/skills` (a skill is a directory under `content/.claude/skills` that holds `SKILL.md`); a copy of the running binary at `<root>/bin/brainmaker`; two `SessionStart` hook entries in `~/.claude/settings.json`; a marked block in `~/.claude/CLAUDE.md` naming the content directory; and the outbox directory `<root>/outbox/` with mode 0700. The two hook commands are `"<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check # brainmaker-link` with timeout 60 and `"<root>/bin/brainmaker" --dir "<root>" session-context # brainmaker-link` with timeout 15. Each path in the command is one double-quoted shell word with a backslash before `$`, the backtick, `"`, and `\`; a path holding a control character fails `link`. The `CLAUDE.md` block opens with `<!-- brainmaker-link: start -->` and closes with `<!-- brainmaker-link: end -->`. The hook does not install the binary and installs only the `SessionStart` path, not the content's other hooks, which are written for the vault as a project.
+`link` requires the content directory unless the credential is the admin's. For an operator credential, or a run with no credential, it writes five things: one symbolic link per shipped skill under `~/.claude/skills` (a skill is a directory under `content/.claude/skills` that holds `SKILL.md`); a copy of the running binary at `<root>/bin/brainmaker`; two `SessionStart` hook entries in `~/.claude/settings.json`; a marked block in `~/.claude/CLAUDE.md` naming the content directory; and the outbox directory `<root>/outbox/` with mode 0700. It also removes any link into the content directory whose skill the content no longer ships. The two hook commands are `"<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check # brainmaker-link` with timeout 60 and `"<root>/bin/brainmaker" --dir "<root>" session-context # brainmaker-link` with timeout 15. Each path in the command is one double-quoted shell word with a backslash before `$`, the backtick, `"`, and `\`; a path holding a control character fails `link`. The `CLAUDE.md` block opens with `<!-- brainmaker-link: start -->` and closes with `<!-- brainmaker-link: end -->`. The hook does not install the binary and installs only the `SessionStart` path, not the content's other hooks, which are written for the vault as a project.
 
 `link` and `unlink` are idempotent and never touch a file they did not write. A skill name that already exists as a real directory is reported and skipped; a symbolic link to another target is reported and skipped; a link pointing at an older layout under the content directory is replaced. `unlink` removes only skill links into the content directory, only hook entries whose command ends with `# brainmaker-link`, the marked `CLAUDE.md` block, and the LaunchAgent; it leaves other skill links, other hooks, and other `CLAUDE.md` text alone. `link` and `unlink` replace `settings.json` and `CLAUDE.md` through a temporary file and a rename, so a run that stops part-way leaves the old file whole. A symbolic link stays a link and an existing file keeps its mode. They exit 1 and leave the file as it is when it exists but cannot be read as text, and when `CLAUDE.md` holds a marker pair that is not one start marker followed by one end marker; the error names the file and the count of each marker.
 
@@ -590,7 +594,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 : The administrator's PKCS#8 Ed25519 removal key as hexadecimal, when `admin retire` is run without `--key`. No command writes or removes this file; `uninstall` leaves it with the root.
 
 `.lock`, `.update.lock`, `.outbox.lock`, `.admin.lock`, `.diagnostics.lock`
-: The content install, binary update, outbox push, admin collection, and diagnostic report locks.
+: The content install and skill link refresh, binary update, outbox push, admin collection, and diagnostic report locks.
 
 `.staging/`, `.trash/`, `.download.zip`
 : Temporary directories and the archive of a content install.
@@ -598,7 +602,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 Under the Claude directory, which defaults to `~/.claude` and changes with `--claude-dir`:
 
 `skills/<name>`
-: One symbolic link per shipped skill, pointing into the content directory. `unlink` and `uninstall` remove only links into the content directory.
+: One symbolic link per shipped skill, pointing into the content directory. `link` and `sync` keep the links in line with the content and remove a link whose skill the content no longer ships; a real directory at the skill name and a link to another target stay untouched. `unlink` and `uninstall` remove only links into the content directory.
 
 `settings.json`
 : Claude settings with the `hooks.SessionStart` group that `link` writes. The two hook entries are marked with `# brainmaker-link`.

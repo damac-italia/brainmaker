@@ -75,9 +75,9 @@ fn read_bounded(path: &Path) -> Result<Option<String>, ()> {
     }
 }
 
-/// True when `settings` holds a `SessionStart` hook entry that this module
-/// wrote.
-fn holds_our_hook(settings: &Value) -> bool {
+/// True when `settings` holds a `SessionStart` hook entry for which `wanted`
+/// is true.
+fn has_session_start_entry(settings: &Value, wanted: impl Fn(&Value) -> bool) -> bool {
     settings
         .get("hooks")
         .and_then(|hooks| hooks.get("SessionStart"))
@@ -87,9 +87,38 @@ fn holds_our_hook(settings: &Value) -> bool {
                 group
                     .get("hooks")
                     .and_then(Value::as_array)
-                    .is_some_and(|entries| entries.iter().any(is_ours))
+                    .is_some_and(|entries| entries.iter().any(&wanted))
             })
         })
+}
+
+/// True when `settings` holds a `SessionStart` hook entry that this module
+/// wrote.
+fn holds_our_hook(settings: &Value) -> bool {
+    has_session_start_entry(settings, is_ours)
+}
+
+/// True when `claude` holds a `SessionStart` hook entry that `link` wrote and
+/// that runs the program with `prefix`, so for one root and no other.
+///
+/// The entry must carry our marker and its command must start with `prefix`
+/// followed by one space. A missing, damaged, or oversized settings file holds
+/// no hook of this root.
+pub(super) fn hook_runs(claude: &Path, prefix: &str) -> bool {
+    let Ok(Some(text)) = read_bounded(&claude.join("settings.json")) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let wanted = format!("{prefix} ");
+    has_session_start_entry(&settings, |entry| {
+        is_ours(entry)
+            && entry
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| command.starts_with(&wanted))
+    })
 }
 
 /// How many links under `<claude>/skills` name a path in the content
@@ -153,6 +182,26 @@ mod tests {
 
         remove_bridge(&content, &claude, None).unwrap();
         assert_eq!(bridge(&content, &claude), nothing);
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_hook_of_another_root_is_not_the_hook_of_this_one() {
+        let base = temp_dir("hook-root");
+        let claude = base.join("claude");
+        let program = Path::new("/opt/bm/bin/brainmaker");
+        let a = command_prefix(program, Some(Path::new("/opt/bm"))).unwrap();
+        let b = command_prefix(
+            Path::new("/srv/other/bin/brainmaker"),
+            Some(Path::new("/srv/other")),
+        )
+        .unwrap();
+        let similar = command_prefix(program, Some(Path::new("/opt/bm2"))).unwrap();
+        write_settings(&claude, Some(&a)).unwrap();
+
+        assert!(hook_runs(&claude, &a));
+        assert!(!hook_runs(&claude, &b));
+        assert!(!hook_runs(&claude, &similar));
         fs::remove_dir_all(&base).ok();
     }
 
