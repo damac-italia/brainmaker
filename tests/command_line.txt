@@ -114,6 +114,10 @@ err error: --config names <dir>/missing.env, which is not a file
 exit 1
 err error: BRAINMAKER_CONFIG names <dir>/missing.env, which is not a file
 
+== empty config variable
+exit 1
+err error: brainmaker is not provisioned. Put the brainmaker.env file that your administrator sent you next to the binary and run it again, or name it with --config <PATH>.
+
 == file with a bad line
 exit 1
 err error: cannot parse <dir>/given.env: line 2 is not KEY=VALUE

@@ -451,6 +451,7 @@ impl Config {
     }
 }
 
+#[cfg(not(test))]
 fn env_value(key: &str) -> Option<String> {
     match std::env::var(key) {
         Ok(value) if !value.trim().is_empty() => Some(value.trim().to_string()),
@@ -505,6 +506,14 @@ impl Config {
         );
         config
     }
+}
+
+/// Returns [`None`] so unit tests never read environment variables of the
+/// developer's shell, such as a client secret. `tests/command_line.rs` covers
+/// the real environment with the real binary.
+#[cfg(test)]
+fn env_value(_key: &str) -> Option<String> {
+    None
 }
 
 #[cfg(test)]

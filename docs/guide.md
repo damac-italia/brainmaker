@@ -2,7 +2,7 @@
 title = "Operator guide"
 kind = "guide"
 aliases = ["guide", "operator", "admin", "sync", "outbox", "uninstall", "retire", "link"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "releasing.md", "server-api.md", "man/brainmaker.md", "man/brainmaker.env.md", "flow.md", "security.md"]
 +++
 
@@ -103,7 +103,7 @@ a local test server.
 first hit:
 
 1. `--config <PATH>`. A path that is not a file is an error, not a silent skip.
-2. `$BRAINMAKER_CONFIG`. A path that is not a file is an error.
+2. `$BRAINMAKER_CONFIG`. An empty value counts as absent, and a path that is not a file is an error.
 3. `brainmaker.env`, then `.brainmaker.env`, next to the running binary.
 4. `brainmaker.env`, then `.brainmaker.env`, in the working directory, on the
    first run only.

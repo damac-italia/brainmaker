@@ -3,7 +3,7 @@ title = "brainmaker.env(5)"
 kind = "man"
 section = 5
 aliases = ["brainmaker.env", "provisioning", "config-file", "routes", "credentials"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.md", "brainmaker-sign.md"]
 +++
 
@@ -34,7 +34,7 @@ The file is validated before the sealed store is written. A file that fails leav
 `brainmaker` searches for a provisioning file in this order and imports the first hit:
 
 1. `--config <PATH>`. A path that is not a file is an error, not a silent skip.
-2. `$BRAINMAKER_CONFIG`. A path that is not a file is an error.
+2. `$BRAINMAKER_CONFIG`. An empty value counts as absent, and a path that is not a file is an error.
 3. `brainmaker.env`, then `.brainmaker.env`, next to the running binary.
 4. `brainmaker.env`, then `.brainmaker.env`, in the working directory, on the first run only.
 

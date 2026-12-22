@@ -431,13 +431,51 @@ pub fn read(path: &Path) -> Result<(Settings, Vec<usize>), ProvisionError> {
     Ok((settings, unknown))
 }
 
+/// What the search takes from outside the command line.
+#[derive(Debug, Clone, Default)]
+struct Surroundings {
+    /// The value of [`CONFIG_PATH_ENV`], when it is set and not empty.
+    named: Option<String>,
+    /// The directory of the running binary.
+    beside_program: Option<PathBuf>,
+    /// The working directory.
+    working: Option<PathBuf>,
+}
+
+#[cfg(not(test))]
+fn surroundings() -> Surroundings {
+    let named = std::env::var(CONFIG_PATH_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let beside_program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let working = std::env::current_dir().ok();
+    Surroundings {
+        named,
+        beside_program,
+        working,
+    }
+}
+
+/// Returns empty surroundings for unit tests.
+///
+/// A real provisioning file in the checkout holds a client secret, and an
+/// import deletes it. Unit tests pass explicit [`Surroundings`] to [`find_in`]
+/// instead of reading the environment or the working directory.
+#[cfg(test)]
+fn surroundings() -> Surroundings {
+    Surroundings::default()
+}
+
 /// Finds a provisioning file to import.
 ///
 /// The search order is:
 ///
 /// 1. `explicit`, from `--config`. A missing file there is an error, not a
 ///    silent skip.
-/// 2. `$BRAINMAKER_CONFIG`.
+/// 2. `$BRAINMAKER_CONFIG`. An empty value counts as absent, and a path that
+///    is not a file is an error.
 /// 3. `brainmaker.env`, then `.brainmaker.env`, next to the running binary.
 /// 4. `brainmaker.env`, then `.brainmaker.env`, in the working directory, but
 ///    only when `provisioned` is false.
@@ -447,6 +485,14 @@ pub fn read(path: &Path) -> Result<(Settings, Vec<usize>), ProvisionError> {
 /// sealed, a file of that name in a project must not be imported over them and
 /// deleted. A later change of endpoint goes through steps 1 to 3.
 pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf>, ProvisionError> {
+    find_in(explicit, provisioned, &surroundings())
+}
+
+fn find_in(
+    explicit: Option<&Path>,
+    provisioned: bool,
+    around: &Surroundings,
+) -> Result<Option<PathBuf>, ProvisionError> {
     if let Some(path) = explicit {
         if !path.is_file() {
             return Err(ProvisionError::NotAFile {
@@ -457,28 +503,26 @@ pub fn find(explicit: Option<&Path>, provisioned: bool) -> Result<Option<PathBuf
         return Ok(Some(path.to_path_buf()));
     }
 
-    if let Ok(value) = std::env::var(CONFIG_PATH_ENV) {
-        let path = PathBuf::from(&value);
+    if let Some(value) = &around.named {
+        let path = PathBuf::from(value);
         if !path.is_file() {
             return Err(ProvisionError::NotAFile {
                 by: CONFIG_PATH_ENV,
-                path: value,
+                path: value.clone(),
             });
         }
         return Ok(Some(path));
     }
 
-    let mut directories: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        directories.push(parent.to_path_buf());
+    let mut directories: Vec<&Path> = Vec::new();
+    if let Some(directory) = around.beside_program.as_deref() {
+        directories.push(directory);
     }
     if !provisioned
-        && let Ok(cwd) = std::env::current_dir()
-        && !directories.contains(&cwd)
+        && let Some(directory) = around.working.as_deref()
+        && !directories.contains(&directory)
     {
-        directories.push(cwd);
+        directories.push(directory);
     }
 
     for directory in directories {
@@ -784,31 +828,86 @@ mod tests {
     fn find_reads_the_working_directory_on_the_first_run_only() {
         // The hook runs inside whatever project is open. A brainmaker.env
         // there must not replace sealed settings and then be deleted.
-        let dir = std::env::temp_dir().join(format!(
-            "brainmaker-find-cwd-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("brainmaker.env"),
-            "BRAINMAKER_API_BASE=https://x\n",
-        )
-        .unwrap();
+        let dir = temp_dir("find-cwd");
+        let file = dir.join("brainmaker.env");
+        std::fs::write(&file, "BRAINMAKER_API_BASE=https://api.example.test\n").unwrap();
 
-        let before = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&dir).unwrap();
-        let first = find(None, false);
-        let later = find(None, true);
-        std::env::set_current_dir(before).unwrap();
+        let around = Surroundings {
+            working: Some(dir.clone()),
+            ..Surroundings::default()
+        };
+        let first = find_in(None, false, &around);
+        let later = find_in(None, true, &around);
 
-        assert!(first.unwrap().is_some(), "the first run imports the file");
+        assert_eq!(first.unwrap(), Some(file), "the first run imports the file");
         assert!(
             later.unwrap().is_none(),
             "a provisioned run leaves it alone"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn find_prefers_the_named_file_to_the_file_beside_the_program() {
+        let dir = temp_dir("find-named");
+        let beside = dir.join("bin");
+        std::fs::create_dir_all(&beside).unwrap();
+        let named = dir.join("named.env");
+        std::fs::write(&named, "BRAINMAKER_API_BASE=https://api.example.test\n").unwrap();
+        std::fs::write(
+            beside.join("brainmaker.env"),
+            "BRAINMAKER_API_BASE=https://api.example.test\n",
+        )
+        .unwrap();
+
+        let around = Surroundings {
+            named: Some(named.display().to_string()),
+            beside_program: Some(beside),
+            working: None,
+        };
+        let found = find_in(None, false, &around).unwrap();
+        assert_eq!(found, Some(named));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn find_reads_the_directory_of_the_program_on_every_run() {
+        let dir = temp_dir("find-beside");
+        let file = dir.join("brainmaker.env");
+        std::fs::write(&file, "BRAINMAKER_API_BASE=https://api.example.test\n").unwrap();
+
+        let around = Surroundings {
+            beside_program: Some(dir.clone()),
+            ..Surroundings::default()
+        };
+        let found = find_in(None, true, &around).unwrap();
+        assert_eq!(found, Some(file));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn find_refuses_a_named_path_that_is_no_file() {
+        let dir = temp_dir("find-missing-named");
+        let missing = dir.join("missing.env");
+        let around = Surroundings {
+            named: Some(missing.display().to_string()),
+            ..Surroundings::default()
+        };
+        let error = find_in(None, false, &around).unwrap_err();
+        assert!(matches!(
+            error,
+            ProvisionError::NotAFile {
+                by: CONFIG_PATH_ENV,
+                ..
+            }
+        ));
+        assert!(error.to_string().contains(CONFIG_PATH_ENV));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn find_in_a_unit_test_sees_no_file_of_the_machine() {
+        assert_eq!(find(None, false).unwrap(), None);
     }
 
     #[test]
