@@ -5,11 +5,13 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::json;
 
 use super::LinkError;
 use crate::config::{Config, MAX_NOTE_BYTES};
+use crate::lock;
 use crate::outbox::{self, Fault, Rule};
 
 /// Largest `additionalContext` string that this emits, in bytes.
@@ -40,6 +42,18 @@ const CONTEXT_FILES: [(&str, &str); 4] = [
     ("agent-memory/OPEN-THREADS.md", "Open threads"),
     ("agent-memory/PREFERENCES.md", "Operator preferences"),
 ];
+
+/// How long to look for a `sync` that starts at the same moment.
+const SYNC_GRACE: Duration = Duration::from_millis(500);
+
+/// How long to wait for that `sync`. The hook stops this command after 15
+/// seconds, and an old context is better than none.
+const SYNC_WAIT: Duration = Duration::from_secs(10);
+
+/// Waits until no `sync` is changing the files that the context reads.
+pub fn wait_for_sync(config: &Config) {
+    lock::wait_for_shared(&config.session_lock_file(), SYNC_GRACE, SYNC_WAIT);
+}
 
 /// Prints the `SessionStart` JSON that the hook returns.
 ///

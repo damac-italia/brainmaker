@@ -18,10 +18,11 @@
 //!    refreshes those links after its content step, so a release that adds or
 //!    drops a skill takes effect without another `link`.
 //! 2. A copy of this binary at `<root>/bin/brainmaker`, and a `SessionStart`
-//!    hook in `~/.claude/settings.json` that runs it by that full path, first
-//!    `sync --quiet --no-update-check` and then `session-context`. The copy
-//!    exists because nothing puts the binary on `PATH`, and because the
-//!    archive it was unzipped from is meant to be deleted.
+//!    hook in `~/.claude/settings.json` that runs it by that full path, as
+//!    `sync --quiet --no-update-check` and as `session-context`. Claude Code
+//!    starts the two commands together, and `session-context` waits for
+//!    `sync`. The copy exists because nothing puts the binary on `PATH`, and
+//!    because the archive it was unzipped from is meant to be deleted.
 //! 3. A marked block in `~/.claude/CLAUDE.md` that names the content
 //!    directory.
 //! 4. The outbox directory under the root, owner-only, where Claude writes
@@ -82,7 +83,7 @@ mod skills;
 
 pub use bridge::{Presence, bridge};
 use briefing::write_briefing;
-pub use context::session_context;
+pub use context::{session_context, wait_for_sync};
 use program::install_program;
 pub use program::{command_prefix, copy_program, installed_program, same_file};
 use settings::write_settings;

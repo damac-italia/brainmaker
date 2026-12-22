@@ -35,3 +35,4 @@ decision, and mark superseded decisions rather than editing their history.
 | [ADR-0018](0018-minimal-dependency-set-and-arch-crate-deviation.md) | Minimal dependency set and arch crate deviation | accepted | 2026-12-20 |
 | [ADR-0019](0019-forgejo-development-and-github-only-releases.md) | Forgejo development and GitHub-only releases | accepted | 2026-12-20 |
 | [ADR-0020](0020-skill-links-follow-the-content.md) | Skill links follow the content | accepted | 2026-12-22 |
+| [ADR-0021](0021-session-context-waits-for-sync.md) | Session context waits for sync | accepted | 2026-12-22 |

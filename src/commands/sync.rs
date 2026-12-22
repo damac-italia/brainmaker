@@ -9,6 +9,7 @@ use crate::cli::{Args, Flag};
 use crate::config::Config;
 use crate::diagnostics;
 use crate::link;
+use crate::lock;
 use crate::outbox;
 use crate::removal;
 use crate::selfupdate;
@@ -31,8 +32,14 @@ pub(crate) fn sync_command(
     log: &dyn Fn(&str),
 ) -> Result<(), CommandError> {
     let mut run = diagnostics::Run::new(diagnostics::Command::Sync);
+    // `session-context` starts at the same moment and reads what this run
+    // writes. An error here only costs that wait, so it is ignored.
+    let session = lock::share(&config.session_lock_file()).ok().flatten();
     let result = sync::sync(config, args.has(Flag::Force), log);
     if let Ok(sync::Outcome::Removal(order)) = &result {
+        // The removal deletes the lock file and then the root, and Windows
+        // keeps a deleted file until its last handle closes.
+        drop(session);
         return remove_on_order(config, order, log);
     }
     if let Ok(outcome) = &result {
@@ -43,6 +50,10 @@ pub(crate) fn sync_command(
         skills_step(config, args.has(Flag::Quiet), log);
     }
     outbox_steps(config, args.has(Flag::Quiet), log, &mut run);
+    // The context also shows the operator name and the rejected notes, which
+    // the outbox steps write, and the report changes nothing that the context
+    // reads.
+    drop(session);
     diagnostics_step(config, run, log);
     result?;
     if !args.has(Flag::NoUpdateCheck) {
@@ -250,6 +261,7 @@ fn report(config: &Config, outcome: &sync::Outcome, quiet: bool) {
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::commands::fixtures::{
@@ -281,6 +293,60 @@ mod tests {
             Route::get("/content/latest", signer.envelope(&payload.to_string())),
             Route::get("/content/a1b2c3d4.zip", archive),
         ]
+    }
+
+    #[test]
+    fn sync_frees_the_session_lock_when_it_ends() {
+        let signer = Signer::new();
+        signer.trust();
+        let server = Server::start(release(&signer));
+        let dir = temp_dir("main-sync-session-lock-freed");
+        let config = Config::for_test(&dir, &server.base());
+
+        sync_command(&config, &args(), &quiet).unwrap();
+
+        let held = lock::acquire(&config.session_lock_file(), Duration::ZERO)
+            .unwrap()
+            .expect("the session lock is free once sync ends");
+        drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sync_holds_the_session_lock_while_it_asks_for_the_content() {
+        let signer = Signer::new();
+        let server = Server::start(release(&signer));
+        let dir = temp_dir("main-sync-session-lock-held");
+        let config = Config::for_test(&dir, &server.base());
+        let held = lock::acquire(&config.lock_file(), Duration::ZERO)
+            .unwrap()
+            .expect("the install lock is free");
+
+        let thread_config = config.clone();
+        let worker = std::thread::spawn(move || {
+            signer.trust();
+            sync_command(&thread_config, &args(), &quiet).unwrap();
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !server
+            .requests()
+            .iter()
+            .any(|(_, path, _)| path == "/content/latest")
+        {
+            assert!(Instant::now() < deadline, "sync never asked for content");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let session = lock::acquire(&config.session_lock_file(), Duration::ZERO).unwrap();
+        assert!(
+            session.is_none(),
+            "the session lock stays held while sync waits for the content"
+        );
+
+        drop(held);
+        worker.join().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
