@@ -617,7 +617,7 @@ fn check_admin_target(args: &Args) -> Result<(), CliError> {
 ///
 /// An option that is accepted and ignored lets the user believe it took
 /// effect. The table is the "Applies to" column of the option table in
-/// docs/API.md.
+/// docs/man/brainmaker.md.
 fn check_options(args: &Args) -> Result<(), CliError> {
     use Command::{
         AdminDiagnose, AdminPullOutbox, AdminRetire, AdminStatus, AdminSyncs, Link, Push,

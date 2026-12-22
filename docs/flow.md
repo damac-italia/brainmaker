@@ -280,11 +280,14 @@ the lock then, as soon as it holds the lock itself.
 |---|---|
 | The server cannot be reached, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0 |
 | The server cannot be reached, and no content is installed | The run fails; nothing on disk changed |
-| The content release fails the `CONTENT_KEYS` signature check | The run fails; nothing on disk changed |
+| The content release fails the `CONTENT_KEYS` signature check, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays. The run log holds `content.unreachable` with cause `signature`. |
+| The content release fails the `CONTENT_KEYS` signature check, with nothing installed or with `--force` | The run fails; nothing on disk changed |
 | The server answers `410` with a removal order that this client does not trust, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0. The run log holds the status `410` and the cause. |
 | The server answers `410` with no removal order | The same as a server that cannot be reached |
-| The response is not a signed envelope | The run fails; nothing on disk changed |
-| The hash is not 8 ASCII alphanumeric characters | The run fails before any URL is built |
+| The response is not a signed envelope, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays |
+| The response is not a signed envelope, with nothing installed or with `--force` | The run fails; nothing on disk changed |
+| The hash is not 8 ASCII alphanumeric characters, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays, before any URL is built |
+| The hash is not 8 ASCII alphanumeric characters, with nothing installed or with `--force` | The run fails before any URL is built; nothing on disk changed |
 | The offered sequence is not higher than the installed one | The run fails; nothing on disk changed. `--force` installs it. |
 | Another run holds the lock for 30 seconds, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0 |
 | Another run holds the lock for 30 seconds, and no content is installed | The run fails; nothing on disk changed |

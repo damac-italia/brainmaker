@@ -101,7 +101,7 @@ The client verifies `signature` over `payload` against `CONTENT_KEYS` before it 
 | `size_bytes` | Above 0 and at or below 512 MiB. |
 | `sequence` | Optional. A whole number, higher for a later release. `brainmaker-sign` writes the time of signing. The client refuses a release whose sequence is not higher than the installed one. |
 
-A response with no `payload` or no `signature` fails the run. The bare `hash` is kept beside them so a client older than the signing change keeps working, which is what lets a deployment publish signatures before its fleet updates. The payload carries no URL: the client derives the download address from its own base URL, so a signed document cannot move the download to another host.
+A response with no `payload` or no `signature` keeps the installed content when content is already present without `--force`: `sync` prints two `notice:` lines to stderr and exits 0. With nothing installed or with `--force`, the run fails and nothing on disk changes. The bare `hash` is kept beside them so a client older than the signing change keeps working, which is what lets a deployment publish signatures before its fleet updates. The payload carries no URL: the client derives the download address from its own base URL, so a signed document cannot move the download to another host.
 
 The response body is read up to 1 MiB. Serve this route with `Cache-Control: no-store`; a cached response makes the client skip an update that is already published.
 

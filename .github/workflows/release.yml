@@ -124,7 +124,8 @@ jobs:
             target: x86_64-unknown-linux-musl
           # GitHub's arm64 Linux runners are free for public repositories and
           # need a paid plan for private ones. If this job cannot start, see
-          # "Building linux-arm64 without an arm64 runner" in README.md.
+          # "Cross-building linux-arm64 without an arm64 runner" in
+          # docs/releasing.md.
           - key: linux-arm64
             runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-musl
@@ -162,7 +163,8 @@ jobs:
       - name: Check that a manifest signing key is compiled in
         shell: bash
         run: |
-          if ! grep -Eq '^[[:space:]]*"[0-9a-fA-F]{64}",' src/signature.rs; then
+          block=$(sed -n '/^pub const PUBLIC_KEYS/,/^];/p' src/signature.rs)
+          if ! grep -Eq '^[[:space:]]*"[0-9a-fA-F]{64}",' <<<"$block"; then
             echo "PUBLIC_KEYS in src/signature.rs holds no public key" >&2
             echo "run: cargo run --features sign --bin brainmaker-sign -- keygen signing.key" >&2
             echo "then paste the printed key into src/signature.rs and commit it" >&2
@@ -171,8 +173,8 @@ jobs:
           echo "a manifest signing key is compiled in"
 
       # A binary with no content key installs no content, the same way a binary
-      # with no software key installs no update. The block is read on its own,
-      # because the PUBLIC_KEYS check above would pass on either list's keys.
+      # with no software key installs no update. Each check reads its own list,
+      # because searching the whole file would pass on a key from any list.
       - name: Check that a content signing key is compiled in
         shell: bash
         run: |
