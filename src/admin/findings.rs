@@ -276,29 +276,7 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
                 text
             }
             removal::Outcome::Failed => {
-                let mut text = format!(
-                    "The client obeyed the removal order, and the removal stopped part-way: it \
-                     reported the failure at {}. Files of brainmaker can remain on that machine",
-                    report.received_at
-                );
-                match client.platform.as_deref() {
-                    Some(platform) if platform.starts_with("darwin-") => text.push_str(
-                        ". On a Mac the hourly agent tries again while the program copy is there. \
-                         Do not revoke the client at the issuer before it reports the removal, \
-                         because a client that the issuer refuses never receives the order.",
-                    ),
-                    Some(_) => text.push_str(
-                        ", and nothing there runs sync again once the hook is gone, so someone \
-                         must run brainmaker sync or brainmaker uninstall on that machine.",
-                    ),
-                    None => text.push_str(
-                        ". On a Mac the hourly agent tries again while the program copy is there, \
-                         so do not revoke the client before it reports the removal; on any other \
-                         system nothing there runs sync again once the hook is gone, so someone \
-                         must run brainmaker sync or brainmaker uninstall on that machine.",
-                    ),
-                }
-                text
+                failed_removal_finding(client.platform.as_deref(), &report.received_at)
             }
         };
     }
@@ -351,6 +329,32 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
                  run log below, and at the next sync of the client."
             }
         });
+    }
+    text
+}
+
+/// Names what happens after a removal that stopped part-way, by platform.
+fn failed_removal_finding(platform: Option<&str>, received_at: &str) -> String {
+    let mut text = format!(
+        "The client obeyed the removal order, and the removal stopped part-way: it \
+         reported the failure at {received_at}. Files of brainmaker can remain on that machine"
+    );
+    match platform {
+        Some(name) if name.starts_with("darwin-") => text.push_str(
+            ". On a Mac the hourly agent tries again while the program copy is there. \
+             Do not revoke the client at the issuer before it reports the removal, \
+             because a client that the issuer refuses never receives the order.",
+        ),
+        Some(_) => text.push_str(
+            ", and nothing there runs sync again once the hook is gone, so someone \
+             must run brainmaker sync or brainmaker uninstall on that machine.",
+        ),
+        None => text.push_str(
+            ". On a Mac the hourly agent tries again while the program copy is there, \
+             so do not revoke the client before it reports the removal; on any other \
+             system nothing there runs sync again once the hook is gone, so someone \
+             must run brainmaker sync or brainmaker uninstall on that machine.",
+        ),
     }
     text
 }

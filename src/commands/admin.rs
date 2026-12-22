@@ -139,7 +139,7 @@ pub(crate) fn admin_retire(
         };
         log(&format!(
             "{} already holds a removal order, stored at {}. {what}",
-            held.client_id, held.ordered_at
+            held.client_id, held.stored_at
         ));
     }
     let kept_outbox: Vec<String> = if outbox == removal::Outbox::Remove {
@@ -208,8 +208,7 @@ mod tests {
     use super::*;
     use crate::testutil::{Route, Server, temp_dir};
 
-    #[test]
-    fn remove_outbox_for_a_client_with_a_keep_order_is_an_error() {
+    fn keep_order_server() -> Server {
         let fleet = json!({
             "generated_at": "2026-10-06T12:10:00+02:00",
             "bundle": { "version": "a377aa94", "published_at": "2026-10-06T10:00:00+02:00", "files": 1 },
@@ -243,11 +242,16 @@ mod tests {
             }
         })
         .to_string();
-        let server = Server::start(vec![
+        Server::start(vec![
             Route::token("outbox:read", r#"{"access_token":"r"}"#),
             Route::get("/admin/clients", fleet),
             Route::get("/admin/clients/brainmaker-sync-b/removal", removal),
-        ]);
+        ])
+    }
+
+    #[test]
+    fn remove_outbox_for_a_client_with_a_keep_order_is_an_error() {
+        let server = keep_order_server();
         let dir = temp_dir("cmd-admin-retire-keep");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
 

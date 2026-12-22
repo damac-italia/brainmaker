@@ -35,7 +35,7 @@ pub struct Retiring {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ordered {
     pub client_id: String,
-    pub ordered_at: String,
+    pub stored_at: String,
     pub outbox: removal::Outbox,
 }
 
@@ -66,7 +66,7 @@ pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan, A
         match held {
             Some(removal) => plan.ordered.push(Ordered {
                 client_id: client.id,
-                ordered_at: removal.ordered_at,
+                stored_at: removal.ordered_at,
                 outbox: removal.outbox,
             }),
             None => plan.targets.push(Retiring {
@@ -271,7 +271,7 @@ mod tests {
             plan.ordered,
             [Ordered {
                 client_id: "brainmaker-sync-b".to_string(),
-                ordered_at: "2026-10-06T12:00:00+02:00".to_string(),
+                stored_at: "2026-10-06T12:00:00+02:00".to_string(),
                 outbox: removal::Outbox::Keep,
             }]
         );
