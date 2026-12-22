@@ -3,7 +3,7 @@ title = "brainmaker(1)"
 kind = "man"
 section = 1
 aliases = ["brainmaker", "sync", "outbox", "admin-cli", "removal-order"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.env.md", "brainmaker-sign.md"]
 +++
 
@@ -544,7 +544,7 @@ Each variable overrides the sealed value for its own key. Supply all three crede
 | `BRAINMAKER_DIAGNOSTICS_PATH` | `diagnostics` | Route that receives the diagnostic report; `/removal` under it receives the removal report. |
 | `BRAINMAKER_ADMIN_OUTBOX_PATH` | `admin/outbox` | Route of the notes that wait for the administrator; the acknowledgement is `/ack` under it. |
 | `BRAINMAKER_ADMIN_CLIENTS_PATH` | `admin/clients` | Route of the fleet view; `/<client_id>/syncs`, `/<client_id>/diagnostics`, and `/<client_id>/removal` live under it. |
-| `BRAINMAKER_CONFIG` | unset | Path of the provisioning file to import. A path that is not a file is an error. |
+| `BRAINMAKER_CONFIG` | unset | Path of the provisioning file to import. An empty value counts as absent, and a path that is not a file is an error. |
 | `BRAINMAKER_CONFIG_KEY` | a development key | Build-time only. Seals the stored settings. |
 
 The two admin route keys are read by the configuration code and are included here, although `brainmaker --help` lists eight route variables. No package carries the two admin keys, the administrator's included, so the admin commands use the defaults; set a key only for a server that names the admin routes differently. The provisioning keys can also appear in the environment with the same rules; `SWETSI_TOKEN` is refused when set and none of the three credential keys is present, and `SWETSI_API_BASE` is refused when set and `BRAINMAKER_API_BASE` is absent. The signing tool reads `BRAINMAKER_SIGNING_KEY`; see [brainmaker-sign(1)](brainmaker-sign.md).
