@@ -275,12 +275,31 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
                 }
                 text
             }
-            removal::Outcome::Failed => format!(
-                "The client obeyed the removal order, and the removal stopped part-way: it \
-                 reported the failure at {}. Files of brainmaker can remain on that machine, \
-                 and nothing there runs sync again.",
-                report.received_at
-            ),
+            removal::Outcome::Failed => {
+                let mut text = format!(
+                    "The client obeyed the removal order, and the removal stopped part-way: it \
+                     reported the failure at {}. Files of brainmaker can remain on that machine",
+                    report.received_at
+                );
+                match client.platform.as_deref() {
+                    Some(platform) if platform.starts_with("darwin-") => text.push_str(
+                        ". On a Mac the hourly agent tries again while the program copy is there. \
+                         Do not revoke the client at the issuer before it reports the removal, \
+                         because a client that the issuer refuses never receives the order.",
+                    ),
+                    Some(_) => text.push_str(
+                        ", and nothing there runs sync again once the hook is gone, so someone \
+                         must run brainmaker sync or brainmaker uninstall on that machine.",
+                    ),
+                    None => text.push_str(
+                        ". On a Mac the hourly agent tries again while the program copy is there, \
+                         so do not revoke the client before it reports the removal; on any other \
+                         system nothing there runs sync again once the hook is gone, so someone \
+                         must run brainmaker sync or brainmaker uninstall on that machine.",
+                    ),
+                }
+                text
+            }
         };
     }
 
@@ -552,6 +571,52 @@ mod tests {
         assert!(
             failed.contains("Files of brainmaker can remain"),
             "{failed}"
+        );
+    }
+
+    #[test]
+    fn a_failed_removal_says_who_tries_again() {
+        let served = Some("2026-10-06T12:05:00+02:00");
+        let report = json!({
+            "received_at": "2026-10-06T12:05:01+02:00",
+            "outcome": "failed",
+            "root": null,
+            "notes_unsent": null,
+        });
+        let failed_for = |platform: Option<&str>| {
+            let mut row = client(
+                GABRIELE,
+                Some("gabriele"),
+                true,
+                Some("2026-10-06T12:05:00+02:00"),
+            );
+            row["brainmaker_version"] = json!("0.1.10");
+            row["platform"] = json!(platform);
+            let client: Client = serde_json::from_value(row).unwrap();
+            let removal: Removal =
+                serde_json::from_value(removal_of_gabriele("keep", served, Some(&report))).unwrap();
+            let found = findings(&client, Some(&removal), None, &[]);
+            assert_eq!(found.len(), 2, "{found:?}");
+            found[1].clone()
+        };
+
+        let mac = failed_for(Some("darwin-arm64"));
+        assert!(mac.contains("hourly agent"), "{mac}");
+        assert!(mac.contains("Do not revoke"), "{mac}");
+        assert!(!mac.contains("nothing there runs sync again"), "{mac}");
+
+        let linux = failed_for(Some("linux-x86_64"));
+        assert!(linux.contains("nothing there runs sync again"), "{linux}");
+        assert!(linux.contains("brainmaker sync"), "{linux}");
+        assert!(linux.contains("brainmaker uninstall"), "{linux}");
+        assert!(!linux.contains("hourly agent"), "{linux}");
+
+        let unknown = failed_for(None);
+        assert!(unknown.contains("hourly agent"), "{unknown}");
+        assert!(unknown.contains("do not revoke"), "{unknown}");
+        assert!(
+            unknown.contains("nothing there runs sync again"),
+            "{unknown}"
         );
     }
 
