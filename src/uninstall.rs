@@ -10,7 +10,7 @@
 //! 2. What brainmaker writes under the root: the content, the program copy
 //!    that the hook runs, the state file, the sealed settings, the agent's
 //!    log, the operator file, the push record, the run log and the record of
-//!    the diagnostic report, the five lock files, and any temporary file that
+//!    the diagnostic report, the six lock files, and any temporary file that
 //!    a stopped run left behind.
 //! 3. The root itself, once nothing else is left in it.
 //!
@@ -245,6 +245,7 @@ fn remove_root(
         layout.outbox_lock_file(),
         layout.admin_lock_file(),
         layout.report_lock_file(),
+        layout.session_lock_file(),
         schedule::log_path(root),
         outbox::temporary_path(&operator),
         operator,
@@ -648,6 +649,7 @@ mod tests {
         write(&root.join(".update.lock"), b"");
         write(&root.join(".outbox.lock"), b"");
         write(&root.join(".admin.lock"), b"");
+        write(&root.join(".session.lock"), b"");
         write(&root.join("operator"), b"gabriele\n");
         write(&root.join("operator.tmp"), b"gabriele\n");
         write(&root.join("push.json"), b"{}\n");
