@@ -813,13 +813,14 @@ sequenceDiagram
     participant dir as DIR
     commands->>admin: pull_outbox(config, DIR, log)
     admin->>admin: DIR is a directory, take .admin.lock
-    loop until a page is empty or brings nothing to disk, or 1000 notes
+    loop until a page is empty, repeats only acked notes, brings nothing to disk, or 1000 notes
         admin->>auth: bearer(config, outbox:read)
         admin->>API: GET {base}/{admin outbox route}?limit=100
-        loop each note
+        loop each note not already acked in this run
             admin->>admin: check again, compare the SHA-256, stamp author and review_flags
             admin->>dir: temporary file, then hard link to <date>-<operator>-<name>
         end
+        admin->>dir: flush DIR (Unix)
         admin->>API: POST {base}/{admin outbox route}/ack, the notes on disk
     end
 ```
@@ -842,9 +843,12 @@ Steps of `admin pull-outbox`:
 7. `admin::pull_outbox::write_new` writes a flushed temporary file and hard-links it. A
    name that holds the same bytes counts as written, and a name that holds other bytes
    gets a number.
-8. `admin::pull_outbox` acknowledges the notes of the page that are on disk, and stops
-   the loop on an empty page, on a page that brings no note to disk, or after 1000
-   notes.
+8. `admin::pull_outbox` flushes `DIR` on Unix so the new file names reach the disk before
+   any acknowledgement, then acknowledges the notes of the page that are on disk. It skips
+   notes already acknowledged in this run and stops the loop on an empty page, on a page
+   that brings no note to disk, after 1000 notes (logging that more can wait), or with
+   `AdminError::OfferedAgain` when a non-empty page holds only notes this run already
+   acknowledged.
 9. A note that could not be written stays unacknowledged, and the command exits 1.
 
 `admin status` reads the fleet view through `admin::fleet`, which parses the JSON
