@@ -140,6 +140,11 @@ ships to clients.
 - `diagnostics` and `removal` read or clean `~/.claude`; in tests they touch no
   directory outside the root unless registered with
   `diagnostics::look_in_this_test`.
+- Unit tests see no provisioning file and no environment variable of the
+  machine: `provision::Surroundings` defaults to empty and `env_value` returns
+  `None` under `#[cfg(test)]`. Pass explicit `provision::Surroundings` to
+  `find_in` in unit tests, and cover the real environment in
+  `tests/command_line.rs`.
 - Trust test keys with `Signer::trust` for software manifests and content
   releases, and `Signer::trust_for_removal` for removal orders.
 

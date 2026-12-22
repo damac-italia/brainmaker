@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- An empty `BRAINMAKER_CONFIG` environment variable now counts as absent, matching every other configuration variable, instead of failing as a path that is not a file.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.
 - Test assertions and two notices now use the forms that clippy 1.100 asks for. No command, option, output, or exit code changed.
