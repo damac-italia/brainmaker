@@ -83,6 +83,12 @@ pub(crate) enum CommandError {
          terminal; pass --yes to store without asking"
     )]
     RetireNeedsYes,
+    #[error(
+        "the removal order of {} was stored without --remove-outbox, and a client gets no \
+         second order; its outbox stays on that machine",
+        clients.join(", ")
+    )]
+    OutboxStays { clients: Vec<String> },
     #[error("cannot print the question")]
     Question(#[source] io::Error),
     #[error("cannot read the answer")]

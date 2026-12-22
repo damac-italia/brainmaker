@@ -31,14 +31,21 @@ pub struct Retiring {
     pub too_old: bool,
 }
 
+/// One client that already holds a removal order. It gets no second one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ordered {
+    pub client_id: String,
+    pub ordered_at: String,
+    pub outbox: removal::Outbox,
+}
+
 /// What `admin retire` is about to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RetirePlan {
     /// The clients that get a removal order.
     pub targets: Vec<Retiring>,
-    /// The clients that already hold one: the client ID, and when the server
-    /// stored the order. They get no second one.
-    pub ordered: Vec<(String, String)>,
+    /// The clients that already hold one. They get no second one.
+    pub ordered: Vec<Ordered>,
 }
 
 /// Finds the clients that `selector` names, and sorts them into the ones
@@ -57,7 +64,11 @@ pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan, A
             None
         };
         match held {
-            Some(removal) => plan.ordered.push((client.id, removal.ordered_at)),
+            Some(removal) => plan.ordered.push(Ordered {
+                client_id: client.id,
+                ordered_at: removal.ordered_at,
+                outbox: removal.outbox,
+            }),
             None => plan.targets.push(Retiring {
                 too_old: client
                     .brainmaker_version
@@ -258,10 +269,11 @@ mod tests {
         assert!(!plan.targets[1].too_old);
         assert_eq!(
             plan.ordered,
-            [(
-                "brainmaker-sync-b".to_string(),
-                "2026-10-06T12:00:00+02:00".to_string()
-            )]
+            [Ordered {
+                client_id: "brainmaker-sync-b".to_string(),
+                ordered_at: "2026-10-06T12:00:00+02:00".to_string(),
+                outbox: removal::Outbox::Keep,
+            }]
         );
         // The plan stores nothing, and asks for a removal only where a client
         // is retired.
