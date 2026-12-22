@@ -426,8 +426,8 @@ With `--json`, the command prints an array with one object for each client. It h
 5. It names the file `<YYYY-MM-DD>-<operator>-<name>`, where the date is the first 10 characters of `received_at`. The date is the day the server received the note in the server's time zone, and the name starts with the operator's own date, so the file name holds two dates.
 6. It sets `author: <operator>` and `review_flags: [<flags>]`, or `review_flags: []`, in the frontmatter. Both lines always go right after the opening `---`, where no line of the operator can hide them in a quoted value. Every other `author` and `review_flags` key goes, with the indented and list lines under it, and so do indented and list lines before the first key. The note's own line end is kept. A note whose frontmatter holds a line break other than LF or CRLF stays on the server, because a YAML reader could find a second key behind it.
 7. It writes a temporary file in `DIR`, flushes it, and hard-links it to the final name, so an existing file is never replaced. A name that holds the same bytes counts as written. A name that holds other bytes gets `-2`, `-3`, and so on before `.md`.
-8. It posts the ids of the notes on disk to `POST {base}/{admin outbox route}/ack`, then reads the next page.
-9. It stops at a page with no note, at a page that brings no note to disk, or after 1000 notes.
+8. On Unix, it flushes `DIR` so the new file names survive a power loss; a file system that does not support flushing a directory counts as done. It then posts the ids of the notes on disk to `POST {base}/{admin outbox route}/ack`, and reads the next page.
+9. It stops at a page with no note, at a page that brings no note to disk, or after 1000 notes (printing a line that more notes can wait). A page that holds only notes this run already marked as collected ends the run with exit code 1.
 
 `admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. Because it marks each note as collected, a second admin who runs it takes notes away from the first.
 
@@ -640,7 +640,7 @@ The outbox steps of `sync` never change its exit code. A failure of `whoami` or 
 
 The diagnostic report never changes an exit code, and a report that fails prints nothing, with or without `--quiet`. A report that the server stored prints one line, which `--quiet` hides. A run that received no `sync` token makes no request for it, so a machine that is offline waits no longer than before.
 
-`admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. It also exits 1 when `DIR` is not a directory, and when another admin command holds `.admin.lock`. Every admin command exits 1 when the issuer does not grant the scope `outbox:read`, with `this credential cannot read the outbox`.
+`admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. It also exits 1 when `DIR` is not a directory, when another admin command holds `.admin.lock`, when flushing `DIR` fails, and when the server offers a page holding only notes this run already marked as collected. Every admin command exits 1 when the issuer does not grant the scope `outbox:read`, with `this credential cannot read the outbox`.
 
 `admin diagnose` exits 1 when the server registers no client to the operator, when it does not know the client, and when it has no diagnostics route. A server older than that route answers `404`, and the error says so.
 

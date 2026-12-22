@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::config::Config;
+use crate::files::{FileContext, FileError};
 use crate::lock;
 use crate::outbox;
 use crate::remote;
@@ -102,14 +103,25 @@ pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pu
 
     let mut pulled = Pulled::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut acked: BTreeSet<String> = BTreeSet::new();
     let mut failed: BTreeMap<String, String> = BTreeMap::new();
     loop {
         let page = fetch_page(config)?;
         if page.is_empty() {
             break;
         }
+        let fresh: Vec<&WaitingNote> = page
+            .iter()
+            .filter(|note| !acked.contains(&note.id))
+            .collect();
+        if fresh.is_empty() {
+            return Err(AdminError::OfferedAgain {
+                count: page.len(),
+                dir: dir.to_path_buf(),
+            });
+        }
         let mut on_disk = Vec::new();
-        for note in &page {
+        for note in fresh {
             seen.insert(note.id.clone());
             match place(note, dir) {
                 Ok(path) => {
@@ -136,8 +148,14 @@ pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pu
         if on_disk.is_empty() {
             break;
         }
+        flush_dir(dir)?;
         pulled.acked += ack(config, &on_disk)?;
+        acked.extend(on_disk);
         if seen.len() >= MAX_NOTES {
+            log(&format!(
+                "This run stopped after {} notes. More can wait: run the command again.",
+                seen.len()
+            ));
             break;
         }
     }
@@ -361,6 +379,34 @@ fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     };
     let _ = fs::remove_file(&temp);
     result
+}
+
+/// Makes the names in `dir` survive a power loss. The server gives an
+/// acknowledged note to nobody again, so its name must be on the disk first.
+#[cfg(unix)]
+fn flush_dir(dir: &Path) -> Result<(), FileError> {
+    let file = fs::File::open(dir).at("flush", dir)?;
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::Unsupported | ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error).at("flush", dir),
+    }
+}
+
+/// Windows cannot open a directory as a file, so there is no directory handle
+/// to flush. Checking that the directory is still there keeps the fallible
+/// signature across platforms without suppressing `clippy::unnecessary_wraps`.
+#[cfg(not(unix))]
+fn flush_dir(dir: &Path) -> Result<(), FileError> {
+    fs::metadata(dir).at("flush", dir)?;
+    Ok(())
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -754,6 +800,97 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("outbox:read"), "{text}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn neutral_note(id: &str, name: &str, received_at: &str) -> serde_json::Value {
+        let mut item = note(id, name, received_at, &[]);
+        item["operator"] = serde_json::json!("operator-one");
+        item["client_id"] = serde_json::json!("brainmaker-sync-operator-one");
+        item
+    }
+
+    #[test]
+    fn a_server_that_repeats_a_page_ends_the_run() {
+        let n1 = neutral_note("n1", "2026-09-29-a.md", "2026-09-29T18:00:00+02:00");
+        let server = admin_server(&[page(&[n1])], r#"{"acked":1}"#);
+        let (dir, config, inbox) = admin_config(&server, "admin-repeat-page");
+
+        let error = pull_outbox(&config, &inbox, &quiet).unwrap_err();
+
+        match error {
+            AdminError::OfferedAgain {
+                count,
+                dir: reported,
+            } => {
+                assert_eq!(count, 1);
+                assert_eq!(reported, inbox);
+            }
+            other => panic!("expected OfferedAgain, got {other:?}"),
+        }
+        let entries: Vec<PathBuf> = fs::read_dir(&inbox)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![inbox.join("2026-09-29-operator-one-2026-09-29-a.md")]
+        );
+        let acks = server
+            .received()
+            .into_iter()
+            .filter(|r| r.path == "/admin/outbox/ack")
+            .count();
+        assert_eq!(acks, 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_that_repeats_a_note_beside_a_new_one_goes_on() {
+        let n1 = neutral_note("n1", "2026-09-29-a.md", "2026-09-29T18:00:00+02:00");
+        let n2 = neutral_note("n2", "2026-09-29-b.md", "2026-09-29T18:00:00+02:00");
+        let server = admin_server(
+            &[page(std::slice::from_ref(&n1)), page(&[n1, n2]), page(&[])],
+            r#"{"acked":1}"#,
+        );
+        let (dir, config, inbox) = admin_config(&server, "admin-repeat-beside-new");
+
+        let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
+
+        let first = inbox.join("2026-09-29-operator-one-2026-09-29-a.md");
+        let second = inbox.join("2026-09-29-operator-one-2026-09-29-b.md");
+        assert_eq!(pulled.written, vec![first.clone(), second.clone()]);
+        let mut entries: Vec<PathBuf> = fs::read_dir(&inbox)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec![first, second]);
+        let acks: Vec<serde_json::Value> = server
+            .received()
+            .into_iter()
+            .filter(|r| r.path == "/admin/outbox/ack")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(
+            acks,
+            vec![
+                serde_json::json!({ "ids": ["n1"] }),
+                serde_json::json!({ "ids": ["n2"] }),
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flushing_a_directory_that_is_gone_is_an_error() {
+        let dir = temp_dir("admin-flush-dir");
+        assert!(flush_dir(&dir).is_ok());
+
+        let missing = dir.join("absent");
+        let error = flush_dir(&missing).unwrap_err();
+        assert!(error.to_string().contains("cannot flush"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
