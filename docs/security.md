@@ -340,8 +340,10 @@ while extraction continues with valid entries.
    `brainmaker <version>` exactly (preventing substring matches such as
    `0.1.10` for `0.1.1`), catching wrong-architecture builds or mismatched
    files.
-5. Swaps the binary with two renames, restoring the previous binary if the
-   second rename fails.
+5. Replaces the binary with one rename on Unix, so a killed or failed swap
+   leaves the old program or the new one. Windows needs two renames, and
+   restores the previous binary if the second one fails. No step deletes the
+   backup while the program is missing.
 
 An exclusive `.update.lock` under the root serializes updates and clears staged
 files left by an interrupted update. After verification, `self-update` also
@@ -423,6 +425,12 @@ content key holder rather than anyone able to modify the API host. In addition,
 `link` registers only the `SessionStart` hook at user scope; `PreToolUse`,
 `PostToolUse`, `PreCompact`, and `Stop` hooks remain project-scoped so they do
 not fire on every tool call across unrelated repositories.
+
+On a machine whose `~/.claude/settings.json` holds the `SessionStart` hook of
+this root, `sync` links each new skill of a signed release without another
+`link` run and removes the link of a skill the release dropped. The same signed
+content already controls the linked skills and the briefing, so this gives the
+content key holder no new power. A machine without that hook gets no link.
 
 Because the hook and LaunchAgent pass commands to a shell, `link` double-quotes
 the binary path and root path, escaping `$`, backtick, `"`, and `\`, and
