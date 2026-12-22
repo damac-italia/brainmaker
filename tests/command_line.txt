@@ -622,7 +622,7 @@ err error: the server registers no client to nobody
 
 == diagnose that is not there
 exit 1
-err error: the server has no diagnostics for this client; a server older than the diagnostics route answers 404 too: cannot read <server>/admin/clients/abc/diagnostics?limit=20: the server returned HTTP 404 Not Found: no such route
+err error: the server has no diagnostics for this client; a server older than the diagnostics route answers 404 too: cannot read <server>/admin/clients/abc/diagnostics?limit=1000: the server returned HTTP 404 Not Found: no such route
 
 == retire without a key
 exit 1

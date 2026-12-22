@@ -19,6 +19,11 @@ use super::removal_view::{Removal, removal_of};
 use super::rules::check_time;
 use super::{AdminError, MAX_REPORT_BYTES};
 
+/// How many lines of the run log `diagnose` asks the server for, so that
+/// findings read more history than `--limit` prints. This is the largest
+/// page that `--limit` could ask for before.
+const FINDING_LINES: u32 = 1000;
+
 /// Body of `GET {base}/admin/clients/<client_id>/diagnostics`. Any other
 /// shape fails the command, as for the fleet view.
 #[derive(Debug, Clone, Deserialize)]
@@ -150,8 +155,9 @@ pub struct Diagnosis {
     pub events: Vec<LoggedEvent>,
 }
 
-/// Reads, for each selected client, the report and the newest `limit` lines
-/// of the run log, and names what they show.
+/// Reads, for each selected client, the report and up to `FINDING_LINES`
+/// lines of the run log, names what they show, and keeps the newest `limit`
+/// lines for output.
 ///
 /// The fleet view gives the clients of an operator, and what the server saw
 /// of each one. The client sent the rest itself: this command asks no client
@@ -164,10 +170,10 @@ pub fn diagnose(
     selected(config, selector)?
         .into_iter()
         .map(|client| {
-            let url = config.admin_diagnostics_url(&client.id, limit);
+            let url = config.admin_diagnostics_url(&client.id, FINDING_LINES);
             let body =
                 remote::fetch_admin(config, &url, MAX_REPORT_BYTES).map_err(with_route_hint)?;
-            let found: Diagnostics = remote::parsed(&body, &url, "the expected diagnostics")?;
+            let mut found: Diagnostics = remote::parsed(&body, &url, "the expected diagnostics")?;
             check_diagnostics(&found, &client.id)?;
             // Only a retired client can have a removal order, so the others
             // cost no request.
@@ -176,13 +182,17 @@ pub fn diagnose(
             } else {
                 None
             };
+            let findings = findings(
+                &client,
+                removal.as_ref(),
+                found.report.as_ref(),
+                &found.events,
+            );
+            found
+                .events
+                .truncate(usize::try_from(limit).unwrap_or(usize::MAX));
             Ok(Diagnosis {
-                findings: findings(
-                    &client,
-                    removal.as_ref(),
-                    found.report.as_ref(),
-                    &found.events,
-                ),
+                findings,
                 client_id: client.id,
                 operator: client.operator,
                 retired: client.retired,
@@ -306,11 +316,11 @@ mod tests {
                 ]),
             ),
             Route::get(
-                "/admin/clients/brainmaker-sync-a/diagnostics?limit=5",
+                "/admin/clients/brainmaker-sync-a/diagnostics?limit=1000",
                 diagnostics_body("brainmaker-sync-a", None, &[]),
             ),
             Route::get(
-                "/admin/clients/brainmaker-sync-b/diagnostics?limit=5",
+                "/admin/clients/brainmaker-sync-b/diagnostics?limit=1000",
                 diagnostics_body("brainmaker-sync-b", None, &[]),
             ),
             Route::get(
@@ -440,11 +450,11 @@ mod tests {
                 ]),
             ),
             Route::get(
-                "/admin/clients/brainmaker-sync-a/diagnostics?limit=20",
+                "/admin/clients/brainmaker-sync-a/diagnostics?limit=1000",
                 diagnostics_body("brainmaker-sync-a", Some(&absent), &events),
             ),
             Route::get(
-                "/admin/clients/brainmaker-sync-b/diagnostics?limit=20",
+                "/admin/clients/brainmaker-sync-b/diagnostics?limit=1000",
                 diagnostics_body("brainmaker-sync-b", None, &[]),
             ),
         ])
@@ -546,7 +556,7 @@ mod tests {
                 ]),
             ),
             Route::get(
-                "/admin/clients/brainmaker-sync-old/diagnostics?limit=5",
+                "/admin/clients/brainmaker-sync-old/diagnostics?limit=1000",
                 diagnostics_body("brainmaker-sync-old", Some(&healthy()), &[]),
             ),
         ]);
@@ -567,7 +577,7 @@ mod tests {
             [
                 "/oauth2/token",
                 "/admin/clients",
-                "/admin/clients/brainmaker-sync-old/diagnostics?limit=5"
+                "/admin/clients/brainmaker-sync-old/diagnostics?limit=1000"
             ]
         );
         // A client that the fleet does not list, and an ID that is none.
@@ -659,7 +669,7 @@ mod tests {
                     fleet_body(&[client(a, Some("gabriele"), false, None)]),
                 ),
                 Route::get(
-                    "/admin/clients/brainmaker-sync-a/diagnostics?limit=20",
+                    "/admin/clients/brainmaker-sync-a/diagnostics?limit=1000",
                     body.clone(),
                 ),
             ]);
@@ -671,5 +681,50 @@ mod tests {
             );
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn the_findings_read_more_lines_than_the_command_prints() {
+        let mut events: Vec<serde_json::Value> = (2..=30)
+            .rev()
+            .map(|id| logged(id, "sync", "content.up_to_date"))
+            .collect();
+        events.push(with(
+            with(logged(1, "sync", "push.rejected"), "rule", json!("kind")),
+            "count",
+            json!(1),
+        ));
+        let mut row = client(
+            "brainmaker-sync-a",
+            Some("operator-one"),
+            false,
+            Some("2026-10-05T10:00:03+02:00"),
+        );
+        row["brainmaker_version"] = json!(selfupdate::CURRENT_VERSION);
+        let server = Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"r"}"#),
+            Route::get("/admin/clients", fleet_body(&[row])),
+            Route::get(
+                "/admin/clients/brainmaker-sync-a/diagnostics?limit=1000",
+                diagnostics_body("brainmaker-sync-a", Some(&with_notes(0, 1, 0)), &events),
+            ),
+        ]);
+        let dir = temp_dir("admin-diagnose-findings-lines");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let diagnoses =
+            diagnose(&config, &Selector::Client("brainmaker-sync-a".into()), 5).unwrap();
+
+        assert_eq!(diagnoses.len(), 1);
+        assert_eq!(diagnoses[0].events.len(), 5);
+        assert!(
+            diagnoses[0]
+                .findings
+                .iter()
+                .any(|finding| finding.contains("kind")),
+            "{:?}",
+            diagnoses[0].findings
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

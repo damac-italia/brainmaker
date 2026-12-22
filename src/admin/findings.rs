@@ -275,12 +275,9 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
                 }
                 text
             }
-            removal::Outcome::Failed => format!(
-                "The client obeyed the removal order, and the removal stopped part-way: it \
-                 reported the failure at {}. Files of brainmaker can remain on that machine, \
-                 and nothing there runs sync again.",
-                report.received_at
-            ),
+            removal::Outcome::Failed => {
+                failed_removal_finding(client.platform.as_deref(), &report.received_at)
+            }
         };
     }
 
@@ -336,6 +333,32 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
     text
 }
 
+/// Names what happens after a removal that stopped part-way, by platform.
+fn failed_removal_finding(platform: Option<&str>, received_at: &str) -> String {
+    let mut text = format!(
+        "The client obeyed the removal order, and the removal stopped part-way: it \
+         reported the failure at {received_at}. Files of brainmaker can remain on that machine"
+    );
+    match platform {
+        Some(name) if name.starts_with("darwin-") => text.push_str(
+            ". On a Mac the hourly agent tries again while the program copy is there. \
+             Do not revoke the client at the issuer before it reports the removal, \
+             because a client that the issuer refuses never receives the order.",
+        ),
+        Some(_) => text.push_str(
+            ", and nothing there runs sync again once the hook is gone, so someone \
+             must run brainmaker sync or brainmaker uninstall on that machine.",
+        ),
+        None => text.push_str(
+            ". On a Mac the hourly agent tries again while the program copy is there, \
+             so do not revoke the client before it reports the removal; on any other \
+             system nothing there runs sync again once the hook is gone, so someone \
+             must run brainmaker sync or brainmaker uninstall on that machine.",
+        ),
+    }
+    text
+}
+
 /// Each rule that the run log names for a rejected note, with its count:
 /// `kind (2)`.
 fn broken_rules(events: &[LoggedEvent]) -> Vec<String> {
@@ -371,14 +394,23 @@ fn last_push(events: &[LoggedEvent]) -> Option<String> {
                 (Some(Cause::Unreachable), _) =>
                     "the server or the issuer did not answer".to_string(),
                 (Some(Cause::Http), Some(403)) =>
-                    "the server refused the note with HTTP 403, as it does for a client with no \
-                     operator and for a retired one"
+                    "the server or the issuer answered HTTP 403. The server does so for a client \
+                     with no operator and for a retired one"
                         .to_string(),
                 (Some(Cause::Http), Some(404)) =>
-                    "the server answered HTTP 404, so it has no outbox route".to_string(),
+                    "the server or the issuer answered HTTP 404. The server does so when it has \
+                     no outbox route"
+                        .to_string(),
                 (Some(Cause::Http), Some(429)) =>
-                    "the server limits the notes of this client (HTTP 429)".to_string(),
-                (Some(Cause::Http), Some(status)) => format!("the server answered HTTP {status}"),
+                    "the server or the issuer limits the requests of this client (HTTP 429)"
+                        .to_string(),
+                (Some(Cause::Http), Some(status)) => {
+                    format!("the server or the issuer answered HTTP {status}")
+                }
+                (Some(Cause::Other), _) =>
+                    "the push failed for a reason that the run log does not detail; brainmaker \
+                     push on that machine prints it"
+                        .to_string(),
                 _ => "the run log names no cause".to_string(),
             }
         )),
@@ -552,6 +584,58 @@ mod tests {
         assert!(
             failed.contains("Files of brainmaker can remain"),
             "{failed}"
+        );
+    }
+
+    #[test]
+    fn a_failed_removal_says_who_tries_again() {
+        let served = Some("2026-10-06T12:05:00+02:00");
+        let report = json!({
+            "received_at": "2026-10-06T12:05:01+02:00",
+            "outcome": "failed",
+            "root": null,
+            "notes_unsent": null,
+        });
+        let failed_for = |platform: Option<&str>| {
+            let mut row = client(
+                "brainmaker-sync-operator-one",
+                Some("operator-one"),
+                true,
+                Some("2026-10-06T12:05:00+02:00"),
+            );
+            row["brainmaker_version"] = json!("0.1.10");
+            row["platform"] = json!(platform);
+            let client: Client = serde_json::from_value(row).unwrap();
+            let removal: Removal = serde_json::from_value(json!({
+                "ordered_at": "2026-10-06T12:00:00+02:00",
+                "ordered_by": "brainmaker-admin-example",
+                "outbox": "keep",
+                "served_at": served,
+                "report": report,
+            }))
+            .unwrap();
+            let found = findings(&client, Some(&removal), None, &[]);
+            assert_eq!(found.len(), 2, "{found:?}");
+            found[1].clone()
+        };
+
+        let mac = failed_for(Some("darwin-arm64"));
+        assert!(mac.contains("hourly agent"), "{mac}");
+        assert!(mac.contains("Do not revoke"), "{mac}");
+        assert!(!mac.contains("nothing there runs sync again"), "{mac}");
+
+        let linux = failed_for(Some("linux-x86_64"));
+        assert!(linux.contains("nothing there runs sync again"), "{linux}");
+        assert!(linux.contains("brainmaker sync"), "{linux}");
+        assert!(linux.contains("brainmaker uninstall"), "{linux}");
+        assert!(!linux.contains("hourly agent"), "{linux}");
+
+        let unknown = failed_for(None);
+        assert!(unknown.contains("hourly agent"), "{unknown}");
+        assert!(unknown.contains("do not revoke"), "{unknown}");
+        assert!(
+            unknown.contains("nothing there runs sync again"),
+            "{unknown}"
         );
     }
 
@@ -746,10 +830,27 @@ mod tests {
                 stopped("scope", json!(null)),
                 "does not grant this client the scope outbox:write",
             ),
-            (stopped("http", json!(403)), "HTTP 403"),
-            (stopped("http", json!(404)), "no outbox route"),
-            (stopped("http", json!(429)), "limits the notes"),
-            (stopped("http", json!(502)), "HTTP 502"),
+            (
+                stopped("http", json!(403)),
+                "the server or the issuer answered HTTP 403",
+            ),
+            (
+                stopped("http", json!(404)),
+                "the server or the issuer answered HTTP 404. The server does so when it has no \
+                 outbox route",
+            ),
+            (
+                stopped("http", json!(429)),
+                "the server or the issuer limits the requests",
+            ),
+            (
+                stopped("http", json!(502)),
+                "the server or the issuer answered HTTP 502",
+            ),
+            (
+                stopped("other", json!(null)),
+                "brainmaker push on that machine prints it",
+            ),
             (stopped("unreachable", json!(null)), "did not answer"),
             (
                 stopped("credentials", json!(401)),

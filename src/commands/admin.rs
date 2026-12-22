@@ -127,12 +127,36 @@ pub(crate) fn admin_retire(
         (None, None) => return Err(CommandError::NoSelector { command: "retire" }),
     };
     let plan = admin::retire_plan(config, &selector)?;
-    for (client_id, ordered_at) in &plan.ordered {
+    let outbox = if args.has(Flag::RemoveOutbox) {
+        removal::Outbox::Remove
+    } else {
+        removal::Outbox::Keep
+    };
+    for held in &plan.ordered {
+        let what = match held.outbox {
+            removal::Outbox::Keep => "It keeps the outbox.",
+            removal::Outbox::Remove => "It removes the outbox too.",
+        };
         log(&format!(
-            "{client_id} already holds a removal order, stored at {ordered_at}."
+            "{} already holds a removal order, stored at {}. {what}",
+            held.client_id, held.stored_at
         ));
     }
+    let kept_outbox: Vec<String> = if outbox == removal::Outbox::Remove {
+        plan.ordered
+            .iter()
+            .filter(|held| held.outbox == removal::Outbox::Keep)
+            .map(|held| held.client_id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     if plan.targets.is_empty() {
+        if !kept_outbox.is_empty() {
+            return Err(CommandError::OutboxStays {
+                clients: kept_outbox,
+            });
+        }
         log("Nothing to store. Read where each removal stands with admin diagnose.");
         return Ok(());
     }
@@ -143,11 +167,6 @@ pub(crate) fn admin_retire(
         .clone()
         .unwrap_or_else(|| config.removal_key_file());
     let signer = removal::Signer::load(&key)?;
-    let outbox = if args.has(Flag::RemoveOutbox) {
-        removal::Outbox::Remove
-    } else {
-        removal::Outbox::Keep
-    };
 
     if !args.has(Flag::Yes) {
         let stdin = std::io::stdin();
@@ -171,5 +190,133 @@ pub(crate) fn admin_retire(
     log(
         "Revoke a client at the issuer only after it reported the removal: a client that the issuer refuses never receives the order.",
     );
+    if !kept_outbox.is_empty() {
+        return Err(CommandError::OutboxStays {
+            clients: kept_outbox,
+        });
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::testutil::{Route, Server, temp_dir};
+
+    fn keep_order_server() -> Server {
+        let fleet = json!({
+            "generated_at": "2026-10-06T12:10:00+02:00",
+            "bundle": { "version": "a377aa94", "published_at": "2026-10-06T10:00:00+02:00", "files": 1 },
+            "clients": [{
+                "client_id": "brainmaker-sync-b",
+                "operator": "operator-one",
+                "display_name": "operator-one",
+                "retired": true,
+                "first_seen_at": "2026-10-05T10:00:03+02:00",
+                "last_seen_at": "2026-10-05T10:00:03+02:00",
+                "last_ip": "203.0.113.7",
+                "last_user_agent": "brainmaker/0.1.10",
+                "platform": "darwin-arm64",
+                "brainmaker_version": "0.1.10",
+                "content_version": "a377aa94",
+                "outbox_pending": 0,
+                "last_push_at": null,
+                "notes_pushed_total": 0,
+                "notes_pushed_7d": 0
+            }]
+        })
+        .to_string();
+        let removal = json!({
+            "client_id": "brainmaker-sync-b",
+            "removal": {
+                "ordered_at": "2026-10-06T12:00:00+02:00",
+                "ordered_by": "brainmaker-admin-example",
+                "outbox": "keep",
+                "served_at": null,
+                "report": null
+            }
+        })
+        .to_string();
+        Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"r"}"#),
+            Route::get("/admin/clients", fleet),
+            Route::get("/admin/clients/brainmaker-sync-b/removal", removal),
+        ])
+    }
+
+    #[test]
+    fn remove_outbox_for_a_client_with_a_keep_order_is_an_error() {
+        let server = keep_order_server();
+        let dir = temp_dir("cmd-admin-retire-keep");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let mut args = Args {
+            target: Some("operator-one".to_string()),
+            ..Args::default()
+        };
+        args.flags.insert(Flag::Yes);
+        args.flags.insert(Flag::RemoveOutbox);
+
+        let lines = RefCell::new(Vec::new());
+        let log = |line: &str| lines.borrow_mut().push(line.to_string());
+        let error = admin_retire(&config, &args, &log).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("brainmaker-sync-b"), "{text}");
+        assert!(text.contains("without --remove-outbox"), "{text}");
+        assert!(text.contains("its outbox stays on that machine"), "{text}");
+        assert!(
+            lines
+                .borrow()
+                .iter()
+                .any(|line| line.contains("It keeps the outbox.")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert!(
+            !lines
+                .borrow()
+                .iter()
+                .any(|line| line.contains("Nothing to store.")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert!(
+            server
+                .received()
+                .iter()
+                .all(|request| request.method != "PUT")
+        );
+
+        args.flags.remove(&Flag::RemoveOutbox);
+        lines.borrow_mut().clear();
+        admin_retire(&config, &args, &log).unwrap();
+        assert!(
+            lines
+                .borrow()
+                .iter()
+                .any(|line| line.contains("It keeps the outbox.")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert!(
+            lines
+                .borrow()
+                .iter()
+                .any(|line| line.contains("Nothing to store.")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert!(
+            server
+                .received()
+                .iter()
+                .all(|request| request.method != "PUT")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
