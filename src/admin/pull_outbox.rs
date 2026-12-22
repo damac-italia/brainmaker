@@ -245,6 +245,12 @@ pub fn stamp(body: &str, operator: &str, flags: &[String]) -> Result<String, Str
         .find(|(_, line)| bare(line) == "---")
         .map(|(index, _)| index)
         .ok_or_else(|| "the frontmatter has no closing --- line".to_string())?;
+    if lines[1..close].iter().any(|line| hides_a_line(&bare(line))) {
+        return Err(
+            "the frontmatter holds a line break that is not LF or CRLF, which can hide a key"
+                .to_string(),
+        );
+    }
 
     let mut out = format!(
         "{}author: {operator}{eol}review_flags: [{}]{eol}",
@@ -273,6 +279,14 @@ fn is_key(line: &str, key: &str) -> bool {
     line.strip_prefix(key)
         .and_then(|rest| rest.strip_prefix(':'))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// True when `line` holds a character that a YAML reader can take for a line break
+/// and that the rules of a note do not: a lone carriage return, a next line, a
+/// line separator, or a paragraph separator. A second `review_flags` key could
+/// follow it, and the last key wins in many readers.
+fn hides_a_line(line: &str) -> bool {
+    line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
 /// Counts the lines at the start of `rest` that belong to the key above them:
@@ -450,6 +464,21 @@ mod tests {
             stamped,
             "---\nauthor: operator-one\nreview_flags: []\n# a remark\nkind: fact\ndomain: damac\n---\n"
         );
+    }
+
+    #[test]
+    fn stamp_refuses_a_line_break_that_only_yaml_sees() {
+        for hidden in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let body =
+                format!("---\nkind: fact\ndomain: damac\nx: a{hidden}review_flags: []\n---\n");
+            assert!(
+                stamp(&body, "operator-one", &["iban".to_string()]).is_err(),
+                "{hidden:?}"
+            );
+        }
+        // Below the frontmatter, such a character hides nothing.
+        let body = "---\nkind: fact\ndomain: damac\n---\none\rtwo\u{2028}three\n";
+        assert!(stamp(body, "operator-one", &[]).is_ok());
     }
 
     #[test]
