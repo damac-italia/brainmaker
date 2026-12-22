@@ -478,6 +478,8 @@ Steps:
 5. `selfupdate::check` returns `UpToDate` when the manifest version is not
    newer. `--force` then reinstalls the same version, if the manifest has a build for this
    platform. A replayed older manifest therefore installs nothing, even with a valid signature.
+   Without `--force` and `--check`, `selfupdate::repair_installed_copy` then looks at
+   `<root>/bin/brainmaker`, and step 17 states when it replaces that copy.
 6. `selfupdate::check` looks up `<os>-<arch>`, for example `darwin-arm64`.
    A missing key yields `NewerElsewhere`, whose error names the keys that are present.
 7. `selfupdate::apply` rejects a checksum that is not 64 hexadecimal
@@ -512,7 +514,12 @@ Steps:
 17. `selfupdate::apply` replaces `<root>/bin/brainmaker` as well, when that
     file exists and is not the file that ran. `link::same_file` decides that by canonical
     path. The `SessionStart` hook runs that copy, so an update that skipped it would leave every
-    session on the old version.
+    session on the old version. This step can fail after the swap, and a person can start a newer
+    download without `link`. So a run that step 5 ends repairs such a copy, under three
+    conditions: the running program has the SHA-256 that the signed manifest names for this
+    platform, the copy has another SHA-256, and the copy does not report a newer version. A copy
+    that does not run counts as damaged and is replaced. The repair takes the lock of step 8 and
+    checks the conditions again under it. A repair that fails makes the run fail.
 
 `--check` stops after step 6 and installs nothing.
 

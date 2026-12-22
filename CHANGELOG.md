@@ -13,6 +13,7 @@ All notable changes to `brainmaker` are recorded here.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.
 - Test assertions and two notices now use the forms that clippy 1.100 asks for. No command, option, output, or exit code changed.
 - A failed or stopped swap no longer costs a machine its program or its content. On Linux and macOS, `self-update` replaces the program with one rename, so a killed run leaves the old program or the new one. On every system, `self-update` keeps the previous program while no program is in place, and `sync` keeps the previous content in `.trash/` until `content/` exists again.
+- A `self-update` that finds itself current now also replaces an older or damaged copy at `<root>/bin/brainmaker`, which the `SessionStart` hook runs. Before, a copy that one update failed to replace stayed on the old version until the next release. The run replaces the copy only when the running program is the published build, and never replaces a newer copy.
 
 ## 0.1.11 (2026-12-20)
 
