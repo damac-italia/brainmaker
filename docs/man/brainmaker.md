@@ -341,7 +341,7 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 
 `admin retire <OPERATOR>` takes brainmaker off every machine of one person. One order names one client, so the command signs one order for each client that the fleet view gives to `OPERATOR`. `admin retire --client <CLIENT-ID>` does the same for one client, registered or not. The parser requires an operator or `--client`, and not both. The command works in this order, and stores nothing before step 5:
 
-1. It reads the fleet view, and for each retired client the removal that the server holds. A client that already holds an order gets no second one: the command prints `<client ID> already holds a removal order, stored at <time>.` When every client holds one, it prints `Nothing to store.` and exits 0.
+1. It reads the fleet view, and for each retired client the removal that the server holds. A client that already holds an order gets no second one: the command prints `<client ID> already holds a removal order, stored at <time>. It keeps the outbox.` or `<client ID> already holds a removal order, stored at <time>. It removes the outbox too.` When every client holds one, it prints `Nothing to store.` and exits 0, unless `--remove-outbox` was given and one of those orders keeps the outbox.
 2. It reads the removal key: `--key <PATH>`, or `removal-signing.key` under the root, which is `~/.brainmaker/removal-signing.key`. The file holds a PKCS#8 Ed25519 key as hexadecimal, as `brainmaker-sign keygen` writes it. No command writes or removes that file, and `uninstall` leaves it with the root.
 3. It signs a probe with the key, and checks it against `REMOVAL_KEYS`. A key that this build does not trust stops the run, and the error names the public key: no client of this build would obey an order from it.
 4. It prints each client with its last sync, its version, and its platform, says what goes, and asks `Retire N client(s)? [y/N]`. Only `y` or `yes` goes on. With no terminal on standard input, the command fails, unless `--yes` is given. The question prints past `--quiet`.
@@ -357,6 +357,7 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 | The server knows no client of that operator, or no client with that ID | The same |
 | The answer to the question is not `y` or `yes` | `Nothing was stored.`, and the run exits 0 |
 | The server refuses an order, or has no route for one | The run exits 1 at that client. The orders before it are stored, and the next run skips them. |
+| `--remove-outbox` was given, and a selected client already holds an order that keeps the outbox | Orders for the other selected clients are stored first, as usual. Then the run prints that the order was stored without `--remove-outbox` and exits 1; that client gets no second order, and its outbox stays. |
 | The issuer does not grant `outbox:read` | `this credential cannot read the outbox`, and the run exits 1 |
 
 The command changes nothing on the administrator's machine. A client that the server retired is never restored, so check the list before answering. Read where a removal stands with `admin diagnose`, and revoke the client at the issuer only after it reported the removal: a client that the issuer refuses never asks, and never receives the order. A client older than the first version with removal orders keeps what it has and obeys after it updates; on Windows and Linux nothing updates it but a person who runs `self-update`. A copy of the content that a person made elsewhere stays, as does the program file that they downloaded. A machine that never starts a Claude session and has no hourly agent never asks the server and never receives the order.
@@ -398,13 +399,13 @@ The command names these causes:
 | The report is older than the syncs | The last sync is more than a day after the last report. The state can then be old. |
 | The `SessionStart` hook is absent | `link.hook` is `absent`. `link` never ran, or `unlink` ran. The administrator's own install has no hook on purpose. The finding also says what to check for an operator who works in Cowork. |
 | Notes broke a rule | `outbox.rejected` is above 0. The finding names each rule that the run log holds, with its count. |
-| Notes wait | `outbox.waiting` is above 0. The finding names what the newest push line of the run log says. |
+| Notes wait | `outbox.waiting` is above 0. The finding names what the newest push line of the run log says. Because a failed token request and a failed upload both log `http`, HTTP statuses name the server or the issuer; `other` tells the administrator to run `brainmaker push` on that machine. |
 | Entries in the outbox are not notes | `outbox.ignored` is above 0. Something wrote a file with another ending than `.md`, or wrote into a folder. `push` never sends such an entry and never rejects it. |
 | No note was ever written | The hook is not absent, no note waits, none was rejected, none was sent, no entry is ignored, and the server holds none. The finding also says what to check for an operator who works in Cowork. |
 | The registry names no operator, or the client is retired | The fleet view says so. The server refuses the notes of such a client. |
 | A removal order waits | The server holds an order, and the client asked for no content since. A client that the issuer no longer accepts never receives the order. |
 | The client has the order and reported no removal | The server gave the order to the client. The finding names why: the last sync named a version older than 0.1.10, the first one with removal orders; or the run log holds a `410` line with the cause `signature`, so no removal key of that build signed the order; or with another cause, so the client refused the order for its shape or for its client ID. |
-| The removal stopped part-way | The client reported `failed`. Files of brainmaker can remain, and nothing on that machine runs `sync` again. |
+| The removal stopped part-way | The client reported `failed`. Files of brainmaker can remain. On a Mac, the hourly agent tries again while the program copy is there, so do not revoke the client before it reports the removal. On any other platform, nothing runs `sync` again once the hook is gone, so someone must run `brainmaker sync` or `brainmaker uninstall` on that machine. When the platform is absent, the finding names both cases. |
 | brainmaker removed itself | The client reported `removed`. The finding says when, whether the root directory stays, and how many notes that were never sent stayed or went. |
 | That machine runs an older version | The reported version is older than the version of this program |
 | The server dropped lines | `events_dropped` is above 0 |
@@ -415,7 +416,7 @@ For a client with a removal order, the retirement and the removal are the only t
 
 With `--json`, the command prints an array with one object for each client. It holds `client_id`, `operator`, `retired`, `removal`, `last_sync_at`, `brainmaker_version`, `notes_stored`, `report`, `findings`, and `events`, and a key without a value is left out. Every time passes through as the server sent it. The command refuses a body of another shape: a field or a word that it does not know, a time, a version, or a content hash of another shape, and the diagnostics of another client than the one it asked for.
 
-`admin diagnose` exits 1 when the server registers no client to the operator, when it does not know the client, and when it has no diagnostics route. A server older than that route answers `404`, and the error says so. `--limit` sets the number of run log lines printed for each client; the default is 20.
+`admin diagnose` exits 1 when the server registers no client to the operator, when it does not know the client, and when it has no diagnostics route. A server older than that route answers `404`, and the error says so. `--limit` sets the number of run log lines printed for each client; the default is 20, while the findings always read up to 1000 lines from the server.
 
 ### Admin pull-outbox
 
@@ -512,7 +513,7 @@ With `--json`, the command prints the rows as a JSON array. Each row holds `clie
 | `--claude-dir` | `<PATH>` | `link`, `unlink`, `uninstall` | Write to `PATH` instead of `~/.claude`. The LaunchAgent is then left alone, unless `--agent-dir` is also given. |
 | `--agent-dir` | `<PATH>` | `link`, `unlink`, `uninstall` | Write the LaunchAgent to `PATH` instead of `~/Library/LaunchAgents`, and do not load it. |
 | `--json` | none | `admin status`, `admin syncs`, `admin diagnose` | Print JSON on standard output. Every other line goes to standard error. |
-| `--limit` | `<N>` | `admin syncs`, `admin diagnose` | With `admin syncs`, print at most `N` rows, from 1 to 1000. Default: 50. With `admin diagnose`, print at most `N` lines of the run log of each client. Default: 20. |
+| `--limit` | `<N>` | `admin syncs`, `admin diagnose` | With `admin syncs`, print at most `N` rows, from 1 to 1000. Default: 50. With `admin diagnose`, print at most `N` lines of the run log of each client; the findings still read up to 1000 lines from the server. Default: 20. |
 | `--client` | `<CLIENT-ID>` | `admin syncs`, `admin diagnose`, `admin retire` | Name one client instead of an operator. |
 | `--remove-outbox` | none | `admin retire` | The removal order also removes the outbox on that machine, with every note in it, sent or not. |
 | `--key` | `<PATH>` | `admin retire` | Sign with the removal key at `PATH` instead of `removal-signing.key` under the root. |
@@ -646,7 +647,7 @@ The diagnostic report never changes an exit code, and a report that fails prints
 
 `admin diagnose` exits 1 when the server registers no client to the operator, when it does not know the client, and when it has no diagnostics route. A server older than that route answers `404`, and the error says so.
 
-`admin retire` exits 1 when the key file is absent, not hexadecimal, not a PKCS#8 Ed25519 key, or not in `REMOVAL_KEYS` of this build; when the server knows no client; when the server refuses an order or has no route for one; and when the issuer does not grant `outbox:read`. It exits 0 and prints `Nothing was stored.` when the answer is not `y` or `yes`, and exits 0 with `Nothing to store.` when every selected client already holds an order.
+`admin retire` exits 1 when the key file is absent, not hexadecimal, not a PKCS#8 Ed25519 key, or not in `REMOVAL_KEYS` of this build; when the server knows no client; when the server refuses an order or has no route for one; when `--remove-outbox` is given and a selected client already holds an order that keeps the outbox (after any new targets are stored); and when the issuer does not grant `outbox:read`. It exits 0 and prints `Nothing was stored.` when the answer is not `y` or `yes`, and exits 0 with `Nothing to store.` when every selected client already holds an order that matches the request.
 
 `uninstall` exits 0 and removes nothing when the answer to its question is not `y` or `yes`. It exits 1 when standard input is not a terminal and `--yes` is absent, and when it rejects `--config`, `--keep-config`, or `--url`. A removal that fails part-way exits 1 with part of the install already gone; run the command again to finish.
 

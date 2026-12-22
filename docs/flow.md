@@ -681,9 +681,11 @@ Steps:
    and asks for the plan. `admin::retire_plan` reads the fleet view through
    `admin::fleet::selected`, which fails when it names no client for the selector.
 2. For a retired client alone, `admin::retire_plan` reads the removal that the server
-   holds. A client that holds an order gets no second one, and
-   `commands::admin::admin_retire` says so. With no client left, the run prints
-   `Nothing to store.` and exits 0.
+   holds, including whether it keeps or removes the outbox. A client that holds an order
+   gets no second one, and `commands::admin::admin_retire` prints when the order was
+   stored and whether it keeps or removes the outbox. With no target left, the run returns
+   `CommandError::OutboxStays` (exit 1) when `--remove-outbox` was given and a stored order
+   keeps the outbox, and otherwise prints `Nothing to store.` and exits 0.
 3. `commands::admin::admin_retire` loads the removal key, before the question, from
    `--key` or from `removal-signing.key` under the root. `Signer::load` reads the file as
    a PKCS#8 Ed25519 key in hexadecimal, and stops the run when `REMOVAL_KEYS` of this
@@ -699,7 +701,9 @@ Steps:
 6. `admin::retire` parses the answer as the removal of that client, with the
    checks that `admin diagnose` applies, and fails when it holds no order. The run stops at the
    first client that the server refuses. The orders before it are stored, and the next run finds
-   them in step 2.
+   them in step 2. After storing every target, if `--remove-outbox` was given and any
+   already-ordered client keeps its outbox, `commands::admin::admin_retire` returns
+   `CommandError::OutboxStays` and exits 1.
 
 ### The client obeys
 
@@ -854,15 +858,15 @@ same view, reads each client's log, and merges the rows newest first at
 Steps of `admin diagnose`:
 
 1. `commands::admin::admin_diagnose` runs the command with the operator, or with
-   the client of `--client`, and with 20 lines of the run log unless `--limit` names another
-   number.
+   the client of `--client`, and with a printed limit of 20 run log lines unless `--limit`
+   names another number.
 2. `admin::diagnose`
    reads the fleet view, and keeps the clients of the operator, or the one client. The view gives
    what the server saw of each one: the last sync, the version in its `User-Agent`, and the notes
    that the server holds.
 3. `admin::diagnose`
-   reads the diagnostics of each client. A `404` gets the hint of
-   `admin::diagnose::with_route_hint`: a
+   reads the diagnostics of each client, always asking the server for 1000 lines
+   (`FINDING_LINES`). A `404` gets the hint of `admin::diagnose::with_route_hint`: a
    server older than this route answers `404` too.
 4. The body parses into types that refuse a field or a word they do not know.
    `admin::diagnose::check_diagnostics`
@@ -872,11 +876,12 @@ Steps of `admin diagnose`:
    about its removal, through `admin::removal_view::removal_of`. A `404` there reads as no
    order: a server older than this route answers `404` too.
 6. `admin::findings::findings`
-   names each cause that the two sources show: a client too old for push, a missing hook, notes
-   that broke a rule, notes that wait, entries in the outbox that are not notes, and an outbox
-   that never held a note. For a client with a removal order,
+   computes each cause from the report and all returned run log lines: a client too old for push,
+   a missing hook, notes that broke a rule, notes that wait, entries in the outbox that are not
+   notes, and an outbox that never held a note. For a client with a removal order,
    `admin::findings::removal_finding` says where the removal stands, and it is the one finding
-   after the retirement.
+   after the retirement. `admin::diagnose` then truncates `events` to the caller's `--limit` for
+   output.
 7. `admin::diagnosis_lines`
    builds the lines that `commands::admin::admin_diagnose` prints. With `--json`,
    `commands::admin::admin_diagnose` prints the same values as JSON.

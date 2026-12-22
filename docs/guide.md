@@ -528,9 +528,10 @@ example  brainmaker-sync-example
   log       2026-10-05T10:00:02+02:00  sync  content.up_to_date  a377aa94
 ```
 
-A line that starts with `finding` names a cause. `--limit` sets the lines of
-the run log for each client, 20 by default, and `--json` prints everything as
-JSON. A client older than the diagnostic report sends none: the command then
+A line that starts with `finding` names a cause. `--limit` sets how many lines
+of the run log print for each client, 20 by default, while the findings always
+read up to 1000 lines from the server; `--json` prints everything as JSON. A
+client older than the diagnostic report sends none: the command then
 says so, with the version that the client named at its last sync. The command
 asks no client for anything. Each client sends its report itself, and the
 command reads what the server stored.
@@ -617,6 +618,12 @@ gives that client no content.
 | Sign with a key at another path | `--key <PATH>` |
 | Skip the question, in a script | `--yes` |
 
+A client that already holds a removal order gets no second one, and the command
+prints whether its stored order keeps or removes the outbox. When you pass
+`--remove-outbox` and a selected client already holds an order that keeps the
+outbox, the command stores orders for the other selected clients first and then
+exits 1 naming the client whose outbox stays.
+
 Then wait for the removal, and revoke the client at the issuer after it. The
 retirement order is three steps: retire the clients, wait until
 `admin diagnose` shows the removal report, and only then revoke them at the
@@ -636,6 +643,9 @@ example  brainmaker-sync-example  retired
 
 Revoke only after `reported removed`. A client that the issuer refuses asks
 the server for nothing, so it never receives the order, and its content stays.
+On a Mac, even after `reported failed`, the hourly agent tries again while the
+program copy is still there, so do not revoke the client before it reports
+`removed`.
 
 On that machine, the next `sync` receives the order: at the next Claude
 session, or within the hour on a Mac with the hourly agent. It removes what

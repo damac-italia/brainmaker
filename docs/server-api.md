@@ -279,7 +279,7 @@ Returns one client's sync log, newest first, with an `outbox:read` token. The cl
 
 ### `GET {base}/{admin clients route}/<client_id>/diagnostics?limit=<N>`
 
-Returns the last report of one client and the newest `N` lines of its run log, newest first, with an `outbox:read` token. The client checks the client ID before it becomes a path segment, and reads the body up to 4 MiB.
+Returns the last report of one client and the newest `N` lines of its run log, newest first, with an `outbox:read` token. `admin diagnose` always asks this route with `limit=1000` so findings read up to 1000 lines, then trims `events` to `--limit` for output. The client checks the client ID before it becomes a path segment, and reads the body up to 4 MiB.
 
 ```json
 {
