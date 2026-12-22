@@ -986,13 +986,13 @@ mod tests {
     #[test]
     fn an_edit_during_the_upload_stays_in_the_outbox() {
         let dir = temp_dir("outbox-edit-201");
-        let config = Config::for_test(&dir, "http://127.0.0.1:9");
+        let config = Config::for_test(&dir, "https://example.invalid");
         let name = "2026-09-30-a.md";
         let path = write_note(&config, name, NOTE.as_bytes(), old());
         let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
             panic!("note must be ready");
         };
-        let edited = b"---\nkind: fact\ndomain: damac\n---\n\n# Edited\n";
+        let edited = b"---\nkind: fact\ndomain: billing\n---\n\n# Edited\n";
         fs::write(&path, edited).unwrap();
 
         let mut pushed = Pushed::default();
@@ -1023,13 +1023,13 @@ mod tests {
     #[test]
     fn an_edit_during_the_upload_is_not_rejected() {
         let dir = temp_dir("outbox-edit-400");
-        let config = Config::for_test(&dir, "http://127.0.0.1:9");
+        let config = Config::for_test(&dir, "https://example.invalid");
         let name = "2026-09-30-a.md";
         let path = write_note(&config, name, NOTE.as_bytes(), old());
         let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
             panic!("note must be ready");
         };
-        let edited = b"---\nkind: fact\ndomain: damac\n---\n\n# Edited\n";
+        let edited = b"---\nkind: fact\ndomain: billing\n---\n\n# Edited\n";
         fs::write(&path, edited).unwrap();
 
         let mut pushed = Pushed::default();
@@ -1050,7 +1050,7 @@ mod tests {
     #[test]
     fn a_note_that_went_away_during_the_upload_does_not_stop_the_run() {
         let dir = temp_dir("outbox-gone-upload");
-        let config = Config::for_test(&dir, "http://127.0.0.1:9");
+        let config = Config::for_test(&dir, "https://example.invalid");
         let name = "2026-09-30-a.md";
         let path = write_note(&config, name, NOTE.as_bytes(), old());
         let Checked::Ready(ready) = check(name, &path, SystemTime::now()) else {
