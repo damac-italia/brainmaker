@@ -9,8 +9,8 @@ related = ["INDEX.md", "guide.md", "man/brainmaker-sign.md", "server-api.md", "s
 # Building and releasing
 
 `brainmaker` builds on macOS, Linux, and Windows. Development and its checks
-happen on Forgejo, and GitHub holds only the workflow that tests, builds, and
-publishes a release.
+happen on Forgejo. GitHub runs the release workflow and a second workflow
+that retries jobs when no runner was available.
 
 ## Build and test locally
 
@@ -364,6 +364,27 @@ It exits 2 on a wrong argument count. It exits 1 when the version fails the
 release version, when `CHANGELOG.md` is absent, and when the file holds no
 section for the version, an empty one, or two of them. It also exits 1 when
 `awk` is missing.
+
+### tools/retry-release
+
+```sh
+tools/retry-release <owner/repo> <run-id>
+```
+
+Use the numeric ID from the release run URL. The script needs `gh`
+authenticated with permission to rerun jobs. It exits 0 if the run succeeded
+and 1 otherwise, including when the API request fails.
+
+On a failed run, the script checks the newest attempt. At least one cancelled
+job must have an empty runner name and no steps. A failed or timed-out job
+blocks the retry, as does cancellation of the run itself. Both release matrices
+disable fail-fast so that other jobs can finish.
+
+`.github/workflows/retry-release.yml` runs this command on Linux after a
+failed first attempt, including a rehearsal. It checks out the default branch
+and uses only the job token. The script asks GitHub to rerun failed jobs up
+to five times. It waits for each new attempt to finish rather than relying
+on another workflow event. The retry workflow stops after 165 minutes.
 
 ## Cross-building linux-arm64 without an arm64 runner
 

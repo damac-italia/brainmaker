@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Usage: tools/retry-release <owner/repo> <run-id>
+#
+# Retry failed release jobs only when GitHub never assigned a runner.
+# An authenticated gh needs Actions write access. Exit 0 only on success.
+set -eu
+
+stop() {
+    printf 'retry-release: %s\n' "$1" >&2
+    exit 1
+}
+
+[ "$#" -eq 2 ] || stop 'usage: tools/retry-release <owner/repo> <run-id>'
+case "$2" in
+    '' | *[!0-9]*) stop 'expected a numeric run ID' ;;
+esac
+run="repos/$1/actions/runs/$2"
+previous=0
+retries=0
+
+while :; do
+    state=$(gh api "$run" --jq '[.run_attempt, .status, (.conclusion // "-")] | @tsv') ||
+        stop 'could not read the run'
+    read -r attempt status conclusion <<EOF
+$state
+EOF
+    case "$attempt" in
+        '' | *[!0-9]*) stop 'invalid attempt number' ;;
+    esac
+
+    # A successful POST can still leave the old completed attempt visible.
+    if [ "$attempt" -le "$previous" ] || [ "$status" != completed ]; then
+        [ "$retries" -gt 0 ] || stop "run is $status"
+        sleep 20
+        continue
+    fi
+    case "$conclusion" in
+        success)
+            printf 'retry-release: attempt %s succeeded\n' "$attempt"
+            exit 0
+            ;;
+        failure) ;;
+        *) stop "run ended with $conclusion" ;;
+    esac
+    [ "$retries" -lt 5 ] || stop 'run failed after five retries'
+
+    jobs=$(gh api "$run/attempts/$attempt/jobs" --paginate --jq '
+        .jobs[] | [.conclusion, (.runner_name == ""), (.steps == [])] | @tsv') ||
+        stop 'could not read the jobs'
+    missing=false
+    while read -r result empty_runner no_steps; do
+        case "$result" in
+            failure | timed_out) stop "job ended with $result" ;;
+            cancelled)
+                if [ "$empty_runner" = true ] && [ "$no_steps" = true ]; then
+                    missing=true
+                fi
+                ;;
+        esac
+    done <<EOF
+$jobs
+EOF
+    [ "$missing" = true ] || stop 'no cancelled job lacked a runner and steps'
+
+    printf 'retry-release: attempt %s lacked a runner; retrying failed jobs\n' "$attempt"
+    gh api --method POST "$run/rerun-failed-jobs" --silent ||
+        stop 'could not retry failed jobs'
+    previous=$attempt
+    retries=$((retries + 1))
+done

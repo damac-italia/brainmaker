@@ -20,7 +20,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Build and release guide](releasing.md) (`guide`, verified 2026-12-22):
   signing keys and rotation, GitHub secrets, Forgejo CI versus GitHub release
   workflows, release steps, local builds, `tools/make-manifest`,
-  `tools/release-notes`, and contributing.
+  `tools/release-notes`, `tools/retry-release`, and contributing.
 
 ## Manual pages
 
