@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `admin pull-outbox` now always writes `author` and `review_flags` right after the opening `---` of a note, and drops every other line of the two keys. Before, a key that was present was replaced where it stood, so a note with an open quote above it could hide both keys, and the review flags with them, from a YAML reader.
 - An empty `BRAINMAKER_CONFIG` environment variable now counts as absent, matching every other configuration variable, instead of failing as a path that is not a file.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.

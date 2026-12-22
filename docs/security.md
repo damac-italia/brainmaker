@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -109,7 +109,7 @@ for the rest of its lifetime, which the server sets to 10 minutes.
 | Content API to disk | The operator name from `whoami` | Written only when it matches `^[a-z0-9][a-z0-9-]{0,31}$`, as the name and one line feed |
 | Content API to disk | The answer to a note | The month for `sent/` must read `YYYY-MM`, or the note goes to `sent/unknown/`. The reason for `rejected/` loses every control character. |
 | Server text to the terminal | An error message | Collapsed onto one line, cut at 200 characters, and stripped of every control character and every character that changes text direction |
-| Content API to disk | A note that `admin pull-outbox` writes | Operator, client ID, note name, `received_at`, kind, domain, and each flag are checked again, and the text must match its size and SHA-256. The file name is built from checked values alone. A hard link from a flushed temporary file never replaces an existing file. `author` and `review_flags` are always written from the server's values. |
+| Content API to disk | A note that `admin pull-outbox` writes | Operator, client ID, note name, `received_at`, kind, domain, and each flag are checked again, and the text must match its size and SHA-256. The file name is built from checked values alone. A hard link from a flushed temporary file never replaces an existing file. `author` and `review_flags` are always written from the server's values, and both come first in the frontmatter, before any line of the operator, so an open quote in the note cannot hide them. |
 | Content API to the terminal and dashboard | The fleet view and sync log | Typed parse that refuses unknown fields; client ID, operator, and time rules; control characters stripped from every printed value |
 | Content API to the terminal and dashboard | Client diagnostics for `admin diagnose` | Typed parse that refuses unknown fields or words; client ID must match the requested client; time, version, and content hash rules; control characters stripped from every printed value |
 | Content API to the client | The answer to a diagnostic report | The client reads the HTTP status and no field of the body. Nothing in the answer changes what the client sends, when it sends, or what it runs. |
