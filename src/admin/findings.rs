@@ -390,14 +390,23 @@ fn last_push(events: &[LoggedEvent]) -> Option<String> {
                 (Some(Cause::Unreachable), _) =>
                     "the server or the issuer did not answer".to_string(),
                 (Some(Cause::Http), Some(403)) =>
-                    "the server refused the note with HTTP 403, as it does for a client with no \
-                     operator and for a retired one"
+                    "the server or the issuer answered HTTP 403. The server does so for a client \
+                     with no operator and for a retired one"
                         .to_string(),
                 (Some(Cause::Http), Some(404)) =>
-                    "the server answered HTTP 404, so it has no outbox route".to_string(),
+                    "the server or the issuer answered HTTP 404. The server does so when it has \
+                     no outbox route"
+                        .to_string(),
                 (Some(Cause::Http), Some(429)) =>
-                    "the server limits the notes of this client (HTTP 429)".to_string(),
-                (Some(Cause::Http), Some(status)) => format!("the server answered HTTP {status}"),
+                    "the server or the issuer limits the requests of this client (HTTP 429)"
+                        .to_string(),
+                (Some(Cause::Http), Some(status)) => {
+                    format!("the server or the issuer answered HTTP {status}")
+                }
+                (Some(Cause::Other), _) =>
+                    "the push failed for a reason that the run log does not detail; brainmaker \
+                     push on that machine prints it"
+                        .to_string(),
                 _ => "the run log names no cause".to_string(),
             }
         )),
@@ -811,10 +820,27 @@ mod tests {
                 stopped("scope", json!(null)),
                 "does not grant this client the scope outbox:write",
             ),
-            (stopped("http", json!(403)), "HTTP 403"),
-            (stopped("http", json!(404)), "no outbox route"),
-            (stopped("http", json!(429)), "limits the notes"),
-            (stopped("http", json!(502)), "HTTP 502"),
+            (
+                stopped("http", json!(403)),
+                "the server or the issuer answered HTTP 403",
+            ),
+            (
+                stopped("http", json!(404)),
+                "the server or the issuer answered HTTP 404. The server does so when it has no \
+                 outbox route",
+            ),
+            (
+                stopped("http", json!(429)),
+                "the server or the issuer limits the requests",
+            ),
+            (
+                stopped("http", json!(502)),
+                "the server or the issuer answered HTTP 502",
+            ),
+            (
+                stopped("other", json!(null)),
+                "brainmaker push on that machine prints it",
+            ),
             (stopped("unreachable", json!(null)), "did not answer"),
             (
                 stopped("credentials", json!(401)),
