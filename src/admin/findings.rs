@@ -598,16 +598,22 @@ mod tests {
         });
         let failed_for = |platform: Option<&str>| {
             let mut row = client(
-                GABRIELE,
-                Some("gabriele"),
+                "brainmaker-sync-operator-one",
+                Some("operator-one"),
                 true,
                 Some("2026-10-06T12:05:00+02:00"),
             );
             row["brainmaker_version"] = json!("0.1.10");
             row["platform"] = json!(platform);
             let client: Client = serde_json::from_value(row).unwrap();
-            let removal: Removal =
-                serde_json::from_value(removal_of_gabriele("keep", served, Some(&report))).unwrap();
+            let removal: Removal = serde_json::from_value(json!({
+                "ordered_at": "2026-10-06T12:00:00+02:00",
+                "ordered_by": "brainmaker-admin-example",
+                "outbox": "keep",
+                "served_at": served,
+                "report": report,
+            }))
+            .unwrap();
             let found = findings(&client, Some(&removal), None, &[]);
             assert_eq!(found.len(), 2, "{found:?}");
             found[1].clone()

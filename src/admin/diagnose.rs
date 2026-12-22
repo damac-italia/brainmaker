@@ -696,7 +696,7 @@ mod tests {
         ));
         let mut row = client(
             "brainmaker-sync-a",
-            Some("gabriele"),
+            Some("operator-one"),
             false,
             Some("2026-10-05T10:00:03+02:00"),
         );
