@@ -2,7 +2,7 @@
 title = "Design: a machine-readable status, the health of the agent, and a bounded log"
 kind = "reference"
 aliases = ["design", "status-json", "agent-health", "bounded-log", "status-and-agent-health"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["../INDEX.md", "scheduled-agent.md", "../architecture.md", "../guide.md", "../man/brainmaker.md", "../security.md"]
 +++
 
@@ -59,8 +59,9 @@ The limits of this work:
   `disable`. So no answer here describes how launchd itself opens the log file (V-9).
 - No real `agent.log`, no real settings file, and no real `status` output was read. Every example uses
   `api.example.test` and made-up values.
-- Plans 003 (the run lock), 009 (the content sequence), and 013 (the key binding) are not in the tree. This
-  document treats their planned behavior as fixed, and it names each place where it does so.
+- Plans 003 (the run lock, `src/lock.rs`), 009 (the content sequence, `sequence` in `src/state.rs`), and 013
+  (the key binding, the `binding` row of `src/commands/status.rs`) are now built in the tree. When this
+  document was written, it treated their planned behavior as fixed, and it names each place where it does so.
 
 ## What stays fixed
 

@@ -2,7 +2,7 @@
 title = "Building and releasing"
 kind = "guide"
 aliases = ["releasing", "release", "build", "signing", "keys", "contributing", "ci"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "guide.md", "man/brainmaker-sign.md", "server-api.md", "security.md", "adr/0019-forgejo-development-and-github-only-releases.md"]
 +++
 
@@ -281,21 +281,25 @@ where the API is served.
 
 Everything on `master` becomes public on GitHub at the next release.
 
-1. On Forgejo, raise `version` in `Cargo.toml` and `Cargo.lock`, and change
+1. Check the crates in `Cargo.lock` and the actions in the workflow files
+   against the RustSec advisory database and the GitHub advisory database.
+   Update any affected crate or action through a pull request on Forgejo before
+   starting the release.
+2. On Forgejo, raise `version` in `Cargo.toml` and `Cargo.lock`, and change
    `## Unreleased` in `CHANGELOG.md` to `## <version> (<date>)` with the
    notes of that release. Merge the change through a pull request.
-2. The maintainer tags that commit and pushes `master` and the tag to GitHub.
+3. The maintainer tags that commit and pushes `master` and the tag to GitHub.
    In the maintainer's clone, `origin` is the Forgejo forge and `github` is the
    public repository: `git tag v0.1.10 && git push github master v0.1.10`.
    Nothing else is ever pushed there. The `preflight` job stops the release
    when the tag does not name the version in `Cargo.toml`, or when
    `CHANGELOG.md` holds no section for that version.
-3. Download the release assets.
-4. Upload the five binaries to the software binary route, named exactly as the
+4. Download the release assets.
+5. Upload the five binaries to the software binary route, named exactly as the
    release names them. The client asks for `BRAINMAKER_SOFTWARE_BINARY_PATH`
    with `{version}`, `{platform}`, and `{ext}` filled in, so the served name
    must match that route.
-5. Upload `manifest.signed.json` to the software manifest route last. A
+6. Upload `manifest.signed.json` to the software manifest route last. A
    manifest whose version has no binary uploaded yet makes every `self-update`
    fail.
 
@@ -392,7 +396,7 @@ that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
 warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 General Public License for more details.
 
-`Cargo.lock` names 76 crates besides `brainmaker` itself. Every one of them
+`Cargo.lock` names 77 crates besides `brainmaker` itself. Every one of them
 carries a permissive license that GPL-3 accepts: MIT, Apache-2.0,
 `Apache-2.0 WITH LLVM-exception`, ISC, BSD-3-Clause, 0BSD, CC0-1.0, MIT-0,
 Zlib, Unlicense, Unicode-3.0, or CDLA-Permissive-2.0. List them with:

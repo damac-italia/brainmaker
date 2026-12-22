@@ -385,16 +385,20 @@ and is removed by `unlink` and `uninstall`.
 6. Runs archive extraction controls and swaps the staging directory into
    `content/`.
 
-An unreachable server behaves differently from a failed check. When the server
-cannot be reached and `content/` already holds an installed release, `sync`
-keeps that content and exits `0` with a `notice:` on stderr so offline laptops
-can start sessions. A network attacker who blocks requests can freeze a machine
-on already-installed content, but cannot downgrade or replace it;
-`brainmaker status` shows `state     cannot check: <reason>`. By contrast, an
-older signed release fails the sequence check with exit code `1` and leaves
-`content/` unchanged (`--force` allows a single-machine rollback). A legacy
-`state.json` without a sequence accepts any signed release until the first
-sequenced install completes.
+When the server cannot be reached and `content/` already holds an installed
+release, `sync` keeps that content and exits `0` with two `notice:` lines on
+stderr so offline laptops can start sessions. A release that fails its
+signature check is treated the same way when content is installed without
+`--force`: the release is never installed, the installed content stays, the
+exit code is `0`, and the run log and diagnostic report record the cause
+`signature`. With nothing installed or with `--force`, both failures exit `1`
+and change nothing on disk. A network attacker who blocks requests or serves a
+forged release can freeze a machine on already-installed content, but cannot
+install forged content or replace what is on disk; `brainmaker status` shows
+`state     cannot check: <reason>`. By contrast, an older signed release fails
+the sequence check with exit code `1` and leaves `content/` unchanged (`--force`
+allows a single-machine rollback). A legacy `state.json` without a sequence
+accepts any signed release until the first sequenced install completes.
 
 ### Three signing keys, held by different parties
 
