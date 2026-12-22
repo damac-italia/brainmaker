@@ -232,10 +232,24 @@ Steps:
     failure alike. It keeps `.trash` while `content/` is missing.
 16. `sync::install` writes `state.json` with the hash and the sequence, only after
     the swap succeeded. The lock is released when `sync` returns.
-17. `commands::sync::sync_command` keeps the result of the content step. When it is a
-    removal order, it obeys it and ends the run there. Otherwise it runs the outbox
-    steps, which [Push](#push) describes, then writes the lines of this run to the run
-    log and sends the diagnostic report when one is due, which
+17. `commands::sync::sync_command` keeps the result of the content step. When it is
+    `Removal`, it obeys the order and ends the run there. When it is `Updated` or
+    `UpToDate`, `commands::sync::skills_step` refreshes the skill links before the
+    outbox steps. `link::refresh_skills` changes nothing unless
+    `link::bridge::hook_runs` finds the `SessionStart` hook of this root in
+    `settings.json`. It then takes `.lock` without waiting, and changes nothing when
+    another run holds it, because that run swaps the content and refreshes the links
+    itself. Under the lock, `link::skills::prune_skills` removes each link into the
+    content whose skill the content no longer ships, and `link::skills::link_skills`
+    links each new skill. A user's own skill directory and a link to a
+    place outside the content directory stay untouched. `commands::sync::skills_step`
+    prints `Linked the skill <name>.` or `Unlinked the skill <name>.` for each change;
+    `--quiet` hides those lines. A failure prints `notice: cannot link the skills: ...`,
+    which `--quiet` also hides, and never changes the exit code. The step adds no
+    run-log event and no report field. It does not run after a content step that
+    failed, was `Busy`, or was `Unreachable`. `commands::sync::sync_command` then runs
+    the outbox steps, which [Push](#push) describes, writes the lines of this run to
+    the run log, and sends the diagnostic report when one is due, which
     [Diagnostic report](#diagnostic-report) describes. Only then does it return a
     content error.
 18. `commands::sync::sync_command` runs the software check unless `--no-update-check` was

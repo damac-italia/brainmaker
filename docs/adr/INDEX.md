@@ -2,7 +2,7 @@
 title = "Architecture Decision Records"
 kind = "index"
 aliases = ["adr", "adrs", "decisions"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["../INDEX.md", "../architecture.md", "0000-template.md"]
 +++
 
@@ -34,3 +34,4 @@ decision, and mark superseded decisions rather than editing their history.
 | [ADR-0017](0017-signed-removal-order.md) | Signed removal order | accepted | 2026-10-06 |
 | [ADR-0018](0018-minimal-dependency-set-and-arch-crate-deviation.md) | Minimal dependency set and arch crate deviation | accepted | 2026-12-20 |
 | [ADR-0019](0019-forgejo-development-and-github-only-releases.md) | Forgejo development and GitHub-only releases | accepted | 2026-12-20 |
+| [ADR-0020](0020-skill-links-follow-the-content.md) | Skill links follow the content | accepted | 2026-12-22 |

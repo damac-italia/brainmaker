@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- On a machine with the `SessionStart` hook, `sync` now links each new skill of a content release and removes the link of each dropped skill under `~/.claude/skills`, so a new skill reaches Claude without running `link` again. `link` removes a stale skill link too. `--quiet` hides the lines that report each link.
 - An empty `BRAINMAKER_CONFIG` environment variable now counts as absent, matching every other configuration variable, instead of failing as a path that is not a file.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.

@@ -280,7 +280,10 @@ The content ships its own `.claude` directory, and Claude reads a project's
 `.claude` only when that project is open. `link` bridges it to user scope, so
 it applies everywhere:
 
-- One symbolic link per shipped skill, under `~/.claude/skills`.
+- One symbolic link per shipped skill, under `~/.claude/skills`. `sync`
+  keeps these links in line with each release, adding a link for a new skill
+  and removing one for a dropped skill, when the `SessionStart` hook of this
+  root is in `settings.json`.
 - A `SessionStart` hook in `~/.claude/settings.json` that runs `sync`, then
   `session-context`.
 - A marked block in `~/.claude/CLAUDE.md` naming the content directory.
