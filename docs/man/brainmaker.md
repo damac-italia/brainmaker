@@ -84,7 +84,7 @@ After a content step that installed a release or found the installed content cur
 
 After the content step and the skill step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs the outbox steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
 
-`self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
+`self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. A run that finds itself current replaces an older or damaged copy there too, when the running binary is the published build; it creates no copy where none exists. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
 
 ### LaunchAgent
 
@@ -195,7 +195,7 @@ The operator's Claude writes one note per session into `<root>/outbox/`, as `YYY
 |---|---|
 | The name does not start with `.`, ends with `.md`, and the entry is not a directory | Is ignored |
 | The entry is a regular file, and not a symbolic link | Moves to `rejected/` |
-| The file has not changed for 60 seconds | Waits for the next run |
+| The file has not changed for 60 seconds, and does not change while it is read | Waits for the next run |
 | The name matches `^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9-]{0,99}\.md$` | Moves to `rejected/` |
 | The file is 1 byte to 64 KiB, valid UTF-8, with no NUL and no byte-order mark | Moves to `rejected/` |
 | The frontmatter passes the rules below | Moves to `rejected/` |
@@ -213,13 +213,13 @@ When no note is ready, the run makes no request. Otherwise it asks for an `outbo
 | `401`, `403`, `404`, `429`, `5xx`, another status, or no answer | Stays. The run prints a notice and stops. |
 | `invalid_scope` from the token endpoint | Every note stays. The run prints a notice and stops. |
 
-The server answers a note it already holds as a duplicate, so a run that was stopped half way loses nothing. A run that sent at least one note writes `<root>/push.json` through a temporary file and a rename:
+The server answers a note it already holds as a duplicate, so a run that was stopped half way loses nothing. A note that changed on disk while it was sent is not moved to `sent/` or `rejected/`; it stays in `outbox/` and waits for the next run. If one file cannot be moved out of `outbox/`, the run reports that error and goes on with the remaining notes. A run that sent at least one note writes `<root>/push.json` through a temporary file and a rename:
 
 ```json
 { "last_push_at_unix": 1790500000, "last_push_notes": 2 }
 ```
 
-A failed push in `sync` prints one `notice:` line to stderr, which `--quiet` hides, and never changes the exit code of `sync`. `push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, or could not be reached. It exits 0 when every ready note was sent or rejected, when no note waits, and when another run holds the push lock.
+A failed push in `sync` prints one `notice:` line to stderr, which `--quiet` hides, and never changes the exit code of `sync`. `push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
 
 ### Operator file
 
@@ -639,7 +639,7 @@ A `sync` exits 1 when the server offers a release with another hash whose sequen
 
 The outbox steps of `sync` never change its exit code. A failure of `whoami` or of the push prints one `notice:` line to standard error, which `--quiet` hides, and the content result decides the code. A failed content step does not stop the outbox steps: they run first, and the content error is then returned.
 
-`push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, or could not be reached. It exits 0 when every ready note was sent or rejected, when no note waits, and when another run holds the push lock.
+`push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
 
 The diagnostic report never changes an exit code, and a report that fails prints nothing, with or without `--quiet`. A report that the server stored prints one line, which `--quiet` hides. A run that received no `sync` token makes no request for it, so a machine that is offline waits no longer than before.
 

@@ -17,7 +17,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [User and administrator guide](guide.md) (`guide`, verified 2026-12-22):
   first run, content sync, outbox notes, Claude linking, local uninstall, fleet
   monitoring, diagnostics, and retiring a departed team member's clients.
-- [Build and release guide](releasing.md) (`guide`, verified 2026-12-20):
+- [Build and release guide](releasing.md) (`guide`, verified 2026-12-22):
   signing keys and rotation, GitHub secrets, Forgejo CI versus GitHub release
   workflows, release steps, local builds, `tools/make-manifest`,
   `tools/release-notes`, and contributing.
@@ -30,7 +30,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
   Ed25519 key generation, software manifest and content release signing,
   envelope verification, and `BRAINMAKER_SIGNING_KEY`.
-- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-20):
+- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-22):
   provisioning file syntax, discovery order, credential and route keys,
   validation rules, environment overrides, and sealing.
 
@@ -56,7 +56,7 @@ Every file under `docs/` carries TOML frontmatter validated by
   (`reference`, verified 2026-12-20): unbuilt 2026-09-29 proposal for systemd
   and Windows scheduled agents.
 - [Design: machine-readable status, agent health, and bounded log](design/status-and-agent-health.md)
-  (`reference`, verified 2026-12-20): unbuilt 2026-09-29 proposal for
+  (`reference`, verified 2026-12-22): unbuilt 2026-09-29 proposal for
   `status --json`, agent health reporting, and bounded `agent.log`.
 
 ## Companion files outside `docs/`

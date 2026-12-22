@@ -644,7 +644,7 @@ mod tests {
         write(&layout.trash_dir().join("CLAUDE.md"), b"old\n");
         write(&layout.download_file(), b"zip\n");
         // The lock files that sync and self-update leave between runs, under
-        // the names that docs/API.md gives.
+        // the names in the FILES section of docs/man/brainmaker.md.
         write(&root.join(".lock"), b"");
         write(&root.join(".update.lock"), b"");
         write(&root.join(".outbox.lock"), b"");

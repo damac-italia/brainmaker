@@ -103,7 +103,7 @@ for the rest of its lifetime, which the server sets to 10 minutes.
 | Software API to the binary | The manifest | Ed25519 signature over the served bytes, checked before parsing; then version character set and length, platform key lookup, and checksum format. The manifest names no URL, so it cannot direct a download. |
 | Software API to the binary | The replacement binary | SHA-256 match, then a `--version` run whose output must be exactly `brainmaker <version>`, before the swap |
 | Provisioning file to the store | `KEY=VALUE` text | Size cap, key character set, TLS rule on both URLs, all-or-none credential check, character rule on both credential values, route rule on all ten routes. All run before the store is written, so a file that fails leaves the previous store and the file in place. |
-| Disk to the network | The notes in `outbox/` | Regular file only, read with `symlink_metadata`, never through a symbolic link, and the opened file must match the checked file; note-name rule; 64 KiB cap; UTF-8 with no NUL and no byte-order mark; frontmatter rules; 60 seconds with no change; one run at a time under `.outbox.lock`. A file that fails moves to `rejected/`, and nothing of its name or text is sent. The diagnostic report counts it and names the broken rule as one word. |
+| Disk to the network | The notes in `outbox/` | Regular file only, read with `symlink_metadata`, never through a symbolic link, and the opened file must match the checked file before and after the read; note-name rule; 64 KiB cap; UTF-8 with no NUL and no byte-order mark; frontmatter rules; 60 seconds with no change; one run at a time under `.outbox.lock`. A file that differs from the checked one or changes while it is read or sent is not sent or moved and waits for the next run. A file that breaks a rule moves to `rejected/`, and nothing of its name or text is sent. The diagnostic report counts it and names the broken rule as one word. |
 | Disk to the network | The run log and machine state in the diagnostic report | The log must be a regular file and no symbolic link. Each line is parsed into a typed event, and a line of another shape or longer than 512 bytes is skipped. Every word must be in its fixed list, and every number, content hash, version, and time must pass its rule. The report is written from checked values, never from raw file bytes. At most 200 lines and 64 KiB per report, one report in 30 minutes, one run at a time under `.diagnostics.lock`. |
 | Disk to Claude | The file names in `outbox/rejected/` that the session context carries | At most 5 notes, newest first by modification time; a name is shown only when it is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`, and any other name is only counted; the rule beside each name comes from a new check of the note, never from `<name>.reason.txt`, so no text of the reason file or of the note enters the context, and a missing or damaged reason file changes nothing. The context tells Claude to tell the operator first, write a corrected copy into `outbox/` under a valid name, and only then remove the rejected note and its `.reason.txt`, to ask the operator before removing an empty note, and not to open or copy a symbolic link. |
 | Content API to disk | The operator name from `whoami` | Written only when it matches `^[a-z0-9][a-z0-9-]{0,31}$`, as the name and one line feed |
@@ -349,7 +349,12 @@ An exclusive `.update.lock` under the root serializes updates and clears staged
 files left by an interrupted update. After verification, `self-update` also
 replaces `<root>/bin/brainmaker` via temporary file and rename when that copy
 exists and differs from the running executable, so the `SessionStart` hook does
-not stay on a vulnerable older binary. `Config::binary_url` derives the
+not stay on a vulnerable older binary. A run that finds nothing newer repairs
+an older or damaged copy in the same way. The repair installs only a running
+program whose SHA-256 the signed manifest names for this platform, and never
+replaces a copy that reports a newer version. A development build is therefore
+never installed, and a replayed older manifest never moves the copy back to an
+older version. `Config::binary_url` derives the
 download URL from the configured base URL, so a manifest cannot redirect
 downloads to another host.
 
@@ -380,16 +385,20 @@ and is removed by `unlink` and `uninstall`.
 6. Runs archive extraction controls and swaps the staging directory into
    `content/`.
 
-An unreachable server behaves differently from a failed check. When the server
-cannot be reached and `content/` already holds an installed release, `sync`
-keeps that content and exits `0` with a `notice:` on stderr so offline laptops
-can start sessions. A network attacker who blocks requests can freeze a machine
-on already-installed content, but cannot downgrade or replace it;
-`brainmaker status` shows `state     cannot check: <reason>`. By contrast, an
-older signed release fails the sequence check with exit code `1` and leaves
-`content/` unchanged (`--force` allows a single-machine rollback). A legacy
-`state.json` without a sequence accepts any signed release until the first
-sequenced install completes.
+When the server cannot be reached and `content/` already holds an installed
+release, `sync` keeps that content and exits `0` with two `notice:` lines on
+stderr so offline laptops can start sessions. A release that fails its
+signature check is treated the same way when content is installed without
+`--force`: the release is never installed, the installed content stays, the
+exit code is `0`, and the run log and diagnostic report record the cause
+`signature`. With nothing installed or with `--force`, both failures exit `1`
+and change nothing on disk. A network attacker who blocks requests or serves a
+forged release can freeze a machine on already-installed content, but cannot
+install forged content or replace what is on disk; `brainmaker status` shows
+`state     cannot check: <reason>`. By contrast, an older signed release fails
+the sequence check with exit code `1` and leaves `content/` unchanged (`--force`
+allows a single-machine rollback). A legacy `state.json` without a sequence
+accepts any signed release until the first sequenced install completes.
 
 ### Three signing keys, held by different parties
 

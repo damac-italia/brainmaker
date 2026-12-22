@@ -280,11 +280,14 @@ the lock then, as soon as it holds the lock itself.
 |---|---|
 | The server cannot be reached, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0 |
 | The server cannot be reached, and no content is installed | The run fails; nothing on disk changed |
-| The content release fails the `CONTENT_KEYS` signature check | The run fails; nothing on disk changed |
+| The content release fails the `CONTENT_KEYS` signature check, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays. The run log holds `content.unreachable` with cause `signature`. |
+| The content release fails the `CONTENT_KEYS` signature check, with nothing installed or with `--force` | The run fails; nothing on disk changed |
 | The server answers `410` with a removal order that this client does not trust, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0. The run log holds the status `410` and the cause. |
 | The server answers `410` with no removal order | The same as a server that cannot be reached |
-| The response is not a signed envelope | The run fails; nothing on disk changed |
-| The hash is not 8 ASCII alphanumeric characters | The run fails before any URL is built |
+| The response is not a signed envelope, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays |
+| The response is not a signed envelope, with nothing installed or with `--force` | The run fails; nothing on disk changed |
+| The hash is not 8 ASCII alphanumeric characters, and content is installed (without `--force`) | Two `notice:` lines go to stderr, the exit code stays 0, and the installed content stays, before any URL is built |
+| The hash is not 8 ASCII alphanumeric characters, with nothing installed or with `--force` | The run fails before any URL is built; nothing on disk changed |
 | The offered sequence is not higher than the installed one | The run fails; nothing on disk changed. `--force` installs it. |
 | Another run holds the lock for 30 seconds, and content is installed | Two `notice:` lines go to stderr and the exit code stays 0 |
 | Another run holds the lock for 30 seconds, and no content is installed | The run fails; nothing on disk changed |
@@ -345,23 +348,31 @@ Steps:
    `outbox::push::check`. A symbolic link, and anything that is not a regular file,
    is refused there; a file that changed in the last 60 seconds waits. Then the
    name rule, the 64 KiB cap, and the frontmatter rules apply, and
-   `outbox::push::read_capped` refuses a file that is not the file that was checked.
-   A refused file moves to `rejected/` through `outbox::push::reject`, beside its
-   reason. Each refusal also names its rule as one word of `outbox::Rule`, which is
-   all that the run log keeps of it.
+   `outbox::push::read_capped` leaves a file to wait when the opened handle is not
+   the file that was checked or when its length or modification time changes during
+   the read. A refused file moves to `rejected/` through `outbox::push::reject`,
+   beside its reason; a file that cannot be moved records the first error and lets
+   the other notes go on. Each refusal also names its rule as one word of
+   `outbox::Rule`, which is all that the run log keeps of it.
 6. `outbox::push` returns when no note is ready, before any request.
 7. `outbox::push` asks for an `outbox:write` token. `auth::TokenError::InvalidScope`,
    which callers test through `auth::AuthError::is_invalid_scope`, stops the run with
    a notice, and every note stays.
 8. `outbox::push` orders the notes oldest first, and sends each one through
    `remote::post_note`.
-9. A `201` or a `200` moves the note to `sent/<YYYY-MM>/`. The month comes from
-   `received_at`, and `outbox::push::received_month` gives `unknown` for any other
-   shape. A `400` or a `413` moves it to `rejected/`. Every other answer, and a
-   failure to reach the server, keeps it and stops the run.
+9. For `201`, `200`, `400`, or `413`, `outbox::push::apply_answer` checks through
+   `outbox::push::at_path_now` that the path still holds the exact regular file
+   that was sent. If the file changed while it was sent, it stays in `outbox/` and
+   counts as settling; if it is gone, the run goes on. Otherwise, a `201` or a
+   `200` moves the note to `sent/<YYYY-MM>/`, where the month comes from
+   `received_at` (`outbox::push::received_month` gives `unknown` for any other
+   shape), and a `400` or a `413` moves it to `rejected/`. A file that cannot be
+   moved records the first error and lets the other notes go on. Every other
+   answer, and a failure to reach the server, keeps the note and stops the run.
 10. `outbox::push::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
-11. `outbox::push` writes `push.json` when the run sent a note. The lock is
-    released when `push` returns.
+11. `outbox::push` writes `push.json` when the run moved at least one sent note,
+    even if another file could not be moved. The lock is released when `push`
+    returns.
 
 Under `sync`, each failure of these steps prints one `notice:` line, which `--quiet` hides, and the
 exit code stays as the content step decided. `push` alone exits 1 at
@@ -478,6 +489,8 @@ Steps:
 5. `selfupdate::check` returns `UpToDate` when the manifest version is not
    newer. `--force` then reinstalls the same version, if the manifest has a build for this
    platform. A replayed older manifest therefore installs nothing, even with a valid signature.
+   Without `--force` and `--check`, `selfupdate::repair_installed_copy` then looks at
+   `<root>/bin/brainmaker`, and step 17 states when it replaces that copy.
 6. `selfupdate::check` looks up `<os>-<arch>`, for example `darwin-arm64`.
    A missing key yields `NewerElsewhere`, whose error names the keys that are present.
 7. `selfupdate::apply` rejects a checksum that is not 64 hexadecimal
@@ -512,7 +525,12 @@ Steps:
 17. `selfupdate::apply` replaces `<root>/bin/brainmaker` as well, when that
     file exists and is not the file that ran. `link::same_file` decides that by canonical
     path. The `SessionStart` hook runs that copy, so an update that skipped it would leave every
-    session on the old version.
+    session on the old version. This step can fail after the swap, and a person can start a newer
+    download without `link`. So a run that step 5 ends repairs such a copy, under three
+    conditions: the running program has the SHA-256 that the signed manifest names for this
+    platform, the copy has another SHA-256, and the copy does not report a newer version. A copy
+    that does not run counts as damaged and is replaced. The repair takes the lock of step 8 and
+    checks the conditions again under it. A repair that fails makes the run fail.
 
 `--check` stops after step 6 and installs nothing.
 
