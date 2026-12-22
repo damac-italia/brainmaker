@@ -27,6 +27,13 @@ pub(crate) fn self_update(
             log(&format!(
                 "brainmaker {version} is the newest published build."
             ));
+            // Before the line for the run log: a failed repair is recorded as a
+            // failed update only when the run holds no line yet.
+            if let (Some(build), false, false) =
+                (&build, args.has(Flag::Check), args.has(Flag::Force))
+            {
+                selfupdate::repair_installed_copy(config, build, log)?;
+            }
             if !args.has(Flag::Force) || args.has(Flag::Check) {
                 run.did_for(Code::UpdateCurrent, &version);
             }

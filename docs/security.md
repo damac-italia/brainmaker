@@ -349,7 +349,12 @@ An exclusive `.update.lock` under the root serializes updates and clears staged
 files left by an interrupted update. After verification, `self-update` also
 replaces `<root>/bin/brainmaker` via temporary file and rename when that copy
 exists and differs from the running executable, so the `SessionStart` hook does
-not stay on a vulnerable older binary. `Config::binary_url` derives the
+not stay on a vulnerable older binary. A run that finds nothing newer repairs
+an older or damaged copy in the same way. The repair installs only a running
+program whose SHA-256 the signed manifest names for this platform, and never
+replaces a copy that reports a newer version. A development build is therefore
+never installed, and a replayed older manifest never moves the copy back to an
+older version. `Config::binary_url` derives the
 download URL from the configured base URL, so a manifest cannot redirect
 downloads to another host.
 
