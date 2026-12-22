@@ -4,7 +4,7 @@ kind = "adr"
 status = "accepted"
 date = 2026-09-28
 aliases = ["adr-0013", "run-locks", "busy-root", "swap-recovery"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "../architecture.md", "../flow.md", "0005-atomic-directory-swap-and-state-commit.md", "0014-outbox-push-inside-sync-and-upload-boundary.md"]
 +++
 
@@ -23,6 +23,8 @@ A run killed between the two renames of the swap also leaves the old content in 
 A run that finds the lock held waits up to 30 seconds. When the holder installed the release in that time, `sync` reads `state.json` again and reports the content as up to date. When the lock is still held after 30 seconds, and content is installed, `sync` returns `Outcome::Busy`. `commands::sync` prints two `notice:` lines to stderr and exits 0, as it does for an unreachable server, and `--quiet` hides them. With nothing installed, or with `--force`, `sync` exits 1, because there is nothing to fall back on. A `self-update` that finds its lock held for 30 seconds exits 1.
 
 `sync` also restores content that a killed run stranded. When `sync` starts and finds `content/` missing and `.trash/` present, it takes the lock without waiting and renames `.trash/` to `content/`. If another run holds the lock, that run may be inside its own swap, so `sync` leaves `.trash/` alone.
+
+Since 2026-12-22, `sync` repeats that restore once it holds the lock, before it reads `state.json` again. The run that held the lock may have been killed inside its swap, and the waiting run used to delete `.trash/` as a leftover. A restore that fails under the lock ends the run with its error. No run deletes `.trash/` while `content/` is missing.
 
 The lock is `File::try_lock` from the standard library, which is stable since Rust 1.89. `Cargo.toml` declares `rust-version = "1.100"`, and `rust-toolchain.toml` pins the compiler to 1.100.1. The lock is released explicitly when its holder drops it, because a child process that another thread starts keeps a copy of the open file for a moment, and the lock stayed with it.
 

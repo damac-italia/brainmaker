@@ -7,6 +7,7 @@ All notable changes to `brainmaker` are recorded here.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.
 - Test assertions and two notices now use the forms that clippy 1.100 asks for. No command, option, output, or exit code changed.
+- A failed or stopped swap no longer costs a machine its program or its content. On Linux and macOS, `self-update` replaces the program with one rename, so a killed run leaves the old program or the new one. On every system, `self-update` keeps the previous program while no program is in place, and `sync` keeps the previous content in `.trash/` until `content/` exists again.
 
 ## 0.1.11 (2026-12-20)
 

@@ -2,7 +2,7 @@
 title = "Architecture"
 kind = "reference"
 aliases = ["architecture", "modules", "boundaries", "data-model"]
-verified = 2026-12-20
+verified = 2026-12-22
 related = ["INDEX.md", "server-api.md", "flow.md", "security.md", "adr/INDEX.md", "man/brainmaker-sign.md"]
 +++
 
@@ -175,13 +175,13 @@ No error type can be serialized, so the report takes a `cause::Failure`, which h
 
 `bin/brainmaker` appears only after `link` has run. `unlink` leaves it in place, because removing the file a running hook names would break a session that is already open. `uninstall` removes it, together with the rest of this tree that `brainmaker` wrote, except the outbox unless a removal order says that it goes.
 
-`brainmaker` also creates `.staging/`, `.trash/`, and `.download.zip` under the root while it works, and removes all three before it exits, on success and on failure alike. `content/` is replaced on every update, so keep your own files elsewhere. `sync` holds an exclusive lock on `.lock` while it installs, and `self-update` holds one on `.update.lock` while it replaces the program. Both files stay in the root between runs, and `uninstall` removes them.
+`brainmaker` also creates `.staging/`, `.trash/`, and `.download.zip` under the root while it works, and removes all three before it exits, on success and on failure alike. The one exception is `.trash/` while `content/` is missing: it then holds the only copy of the content, and the next `sync` puts it back. `content/` is replaced on every update, so keep your own files elsewhere. `sync` holds an exclusive lock on `.lock` while it installs, and `self-update` holds one on `.update.lock` while it replaces the program. Both files stay in the root between runs, and `uninstall` removes them.
 
 `operator` and `push.json` are written through a temporary file, `operator.tmp` and `push.json.tmp`, and a rename. `push` writes `push.json` and the reason file beside each rejected note, moves the notes, and writes no other file: it never writes `state.json`, whose only writer is `sync` under `.lock`.
 
 `diagnostics.json` is written the same way, through `diagnostics.json.tmp`. `diagnostics.jsonl` grows by one append for each run that leaves a line, and a cut writes the newest part through `diagnostics.jsonl.tmp` and a rename.
 
-`self-update` writes `.brainmaker-probe-<pid>`, `.brainmaker-update-<pid>`, and `.brainmaker-old` beside the binary, and removes them before it exits. On Windows the last two carry the `.exe` suffix. A run that is killed cannot remove its files, so the next `self-update` removes every `.brainmaker-probe-*` and `.brainmaker-update-*` file in that directory once it holds the update lock. That cleanup leaves every other file in that directory as it is.
+`self-update` writes `.brainmaker-probe-<pid>` and `.brainmaker-update-<pid>` beside the binary, and removes them before it exits. On Windows the second one carries the `.exe` suffix. Only Windows also writes `.brainmaker-old.exe`, the previous program. It stays until the next update, because Windows refuses to delete a running program. A run that is killed cannot remove its files, so the next `self-update` removes every `.brainmaker-probe-*` and `.brainmaker-update-*` file in that directory once it holds the update lock. That cleanup leaves every other file in that directory as it is.
 
 ### `state.json`
 

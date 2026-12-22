@@ -14,7 +14,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Guides
 
-- [User and administrator guide](guide.md) (`guide`, verified 2026-12-20):
+- [User and administrator guide](guide.md) (`guide`, verified 2026-12-22):
   first run, content sync, outbox notes, Claude linking, local uninstall, fleet
   monitoring, diagnostics, and retiring a departed team member's clients.
 - [Build and release guide](releasing.md) (`guide`, verified 2026-12-20):
@@ -39,12 +39,12 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Server HTTP API](server-api.md) (`reference`, verified 2026-12-20): all
   HTTP routes the server must serve, headers, error responses, diagnostic
   report wire schema and fixed word lists, and removal order wire schema.
-- [Architecture](architecture.md) (`reference`, verified 2026-12-20): system
+- [Architecture](architecture.md) (`reference`, verified 2026-12-22): system
   overview, module responsibilities, module graph, trust boundaries, and
   on-disk data model.
-- [Runtime flows](flow.md) (`reference`, verified 2026-12-20): ten runtime
+- [Runtime flows](flow.md) (`reference`, verified 2026-12-22): ten runtime
   execution paths with sequence diagrams and symbol references.
-- [Security](security.md) (`reference`, verified 2026-12-20): trust model,
+- [Security](security.md) (`reference`, verified 2026-12-22): trust model,
   sealed store guarantees and limits, trust boundaries, secret handling,
   input validation, size caps, dependency policy, and vulnerability reporting.
 - [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-20):

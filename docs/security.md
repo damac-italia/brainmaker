@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-21
+verified = 2026-12-22
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -340,8 +340,10 @@ while extraction continues with valid entries.
    `brainmaker <version>` exactly (preventing substring matches such as
    `0.1.10` for `0.1.1`), catching wrong-architecture builds or mismatched
    files.
-5. Swaps the binary with two renames, restoring the previous binary if the
-   second rename fails.
+5. Replaces the binary with one rename on Unix, so a killed or failed swap
+   leaves the old program or the new one. Windows needs two renames, and
+   restores the previous binary if the second one fails. No step deletes the
+   backup while the program is missing.
 
 An exclusive `.update.lock` under the root serializes updates and clears staged
 files left by an interrupted update. After verification, `self-update` also
