@@ -201,6 +201,7 @@ Each note takes one of three ways:
 |---|---|
 | The server stores it, or already holds the same bytes | `outbox/sent/<YYYY-MM>/`, the month in which the server received it |
 | It breaks a rule here, or the server refuses it with HTTP 400 or 413 | `outbox/rejected/`, beside `<name>.reason.txt` |
+| It changes while it is read or sent | It stays in `outbox/`, and waits for the next run |
 | The issuer or the server does not take it, or cannot be reached | It stays in `outbox/`, and the run stops |
 
 A note must be a regular file, never a symbolic link, of at most 64 KiB, in

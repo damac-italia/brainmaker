@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `push` now checks that a note is still the same unchanged regular file before moving it to `sent/` or `rejected/`, leaves a note that changes while it is read or sent in `outbox/` for the next run, and records a file move error on one note without stopping the other notes.
 - An empty `BRAINMAKER_CONFIG` environment variable now counts as absent, matching every other configuration variable, instead of failing as a path that is not a file.
 - `rust-toolchain.toml` now pins Rust 1.100.1, and `Cargo.toml` declares `rust-version = "1.100"`. The Forgejo CI installs and checks the same release.
 - The repository follows arch 0.3.0, whose managed `clippy.toml` sets `msrv = "1.100"`.

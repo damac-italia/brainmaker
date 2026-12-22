@@ -25,13 +25,16 @@
 //!
 //! | Answer | The file |
 //! |---|---|
-//! | 201 or 200 | moves to `sent/<YYYY-MM>/`, the month the server received it |
-//! | 400 or 413, or a broken rule here | moves to `rejected/`, beside `<name>.reason.txt` |
+//! | 201 or 200 | moves to `sent/<YYYY-MM>/`, the month the server received it, if unchanged on disk |
+//! | 400 or 413, or a broken rule here | moves to `rejected/`, beside `<name>.reason.txt`, if unchanged on disk |
+//! | changed while read or sent | stays in `outbox/` and waits for the next run |
 //! | anything else, or no answer | stays, and the run stops |
 //!
-//! A run holds `.outbox.lock`, so two runs never send one note twice at once,
-//! and the server answers a note it already holds as a duplicate, so a run that
-//! was stopped half way loses nothing.
+//! If one file cannot be moved out of `outbox/`, `push` records the first file
+//! error and goes on with the remaining notes. A run holds `.outbox.lock`, so
+//! two runs never send one note twice at once, and the server answers a note it
+//! already holds as a duplicate, so a run that was stopped half way loses
+//! nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
