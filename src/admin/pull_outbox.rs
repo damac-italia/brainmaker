@@ -218,10 +218,12 @@ fn place(note: &WaitingNote, dir: &Path) -> Result<PathBuf, String> {
 /// Sets `author` and `review_flags` in the frontmatter from the server's
 /// values, whatever the note says.
 ///
-/// A key that is present keeps its place: its line, and the indented and list
-/// lines under it, give way to the new line. A key that is absent goes right
-/// after the opening `---`. Both keys are always written, so nothing that the
-/// operator wrote under them survives. The note's own line end is kept.
+/// Both lines always follow the opening `---`. The lines above a key in any
+/// other place belong to the operator, and an open quote there can hide the
+/// key inside a value. Every other line of the two keys goes, with the
+/// indented and list lines under it, and so does such a line before the first
+/// key, which would read as a part of `review_flags`. The note's own line end
+/// is kept.
 pub fn stamp(body: &str, operator: &str, flags: &[String]) -> Result<String, String> {
     let eol = if body.starts_with("---\r\n") {
         "\r\n"
@@ -243,36 +245,26 @@ pub fn stamp(body: &str, operator: &str, flags: &[String]) -> Result<String, Str
         .find(|(_, line)| bare(line) == "---")
         .map(|(index, _)| index)
         .ok_or_else(|| "the frontmatter has no closing --- line".to_string())?;
-
-    let author = format!("author: {operator}{eol}");
-    let review = format!("review_flags: [{}]{eol}", flags.join(", "));
-    let keys = [("author", author), ("review_flags", review)];
-    let present = |key: &str| lines[1..close].iter().any(|line| is_key(&bare(line), key));
-
-    let mut out = String::with_capacity(body.len() + 64);
-    out.push_str(lines[0]);
-    for (key, line) in &keys {
-        if !present(key) {
-            out.push_str(line);
-        }
+    if lines[1..close].iter().any(|line| hides_a_line(&bare(line))) {
+        return Err(
+            "the frontmatter holds a line break that is not LF or CRLF, which can hide a key"
+                .to_string(),
+        );
     }
-    let mut written: BTreeSet<&str> = BTreeSet::new();
-    let mut index = 1;
+
+    let mut out = format!(
+        "{}author: {operator}{eol}review_flags: [{}]{eol}",
+        lines[0],
+        flags.join(", ")
+    );
+    let mut index = 1 + lines_of_key(&lines[1..close], &bare);
     while index < close {
         let current = bare(lines[index]);
-        let owner = keys.iter().find(|(key, _)| is_key(&current, key));
-        let Some((key, line)) = owner else {
-            out.push_str(lines[index]);
-            index += 1;
-            continue;
-        };
-        if written.insert(key) {
-            out.push_str(line);
-        }
-        // Drop the key line and every line that belongs to it.
         index += 1;
-        while index < close && belongs_to_key(&lines[index..close], &bare) {
-            index += 1;
+        if is_key(&current, "author") || is_key(&current, "review_flags") {
+            index += lines_of_key(&lines[index..close], &bare);
+        } else {
+            out.push_str(lines[index - 1]);
         }
     }
     for line in &lines[close..] {
@@ -289,24 +281,35 @@ fn is_key(line: &str, key: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
-/// True when the first of `rest` belongs to the key above it: an indented
-/// line, a list item, or a blank line that more of those follow.
-fn belongs_to_key(rest: &[&str], bare: &dyn Fn(&str) -> String) -> bool {
-    let is_part = |line: &str| {
-        line.starts_with([' ', '\t'])
+/// True when `line` holds a character that a YAML reader can take for a line break
+/// and that the rules of a note do not: a lone carriage return, a next line, a
+/// line separator, or a paragraph separator. A second `review_flags` key could
+/// follow it, and the last key wins in many readers.
+fn hides_a_line(line: &str) -> bool {
+    line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+/// Counts the lines at the start of `rest` that belong to the key above them:
+/// indented lines, list items, and each blank line or comment that more of
+/// those follow.
+fn lines_of_key(rest: &[&str], bare: &dyn Fn(&str) -> String) -> usize {
+    let mut count = 0;
+    for (index, line) in rest.iter().enumerate() {
+        let line = bare(line);
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with([' ', '\t'])
             || line == "-"
             || line.starts_with("- ")
             || line.starts_with("-\t")
-    };
-    let first = bare(rest[0]);
-    if first.trim().is_empty() {
-        return rest
-            .iter()
-            .map(|line| bare(line))
-            .find(|line| !line.trim().is_empty())
-            .is_some_and(|line| is_part(&line));
+        {
+            count = index + 1;
+        } else {
+            break;
+        }
     }
-    is_part(&first)
+    count
 }
 
 /// Writes `bytes` under `name` in `dir`, never over another file.
@@ -378,38 +381,110 @@ mod tests {
 
     #[test]
     fn stamp_replaces_both_keys_and_what_the_operator_wrote_under_them() {
-        let body = "---\nkind: fact\nauthor: matteo\n  - pretends\nreview_flags:\n- none\n\ndomain: damac\n---\n\n# Note\nauthor: in the body stays\n";
-        let stamped = stamp(body, "gabriele", &["iban".to_string()]).unwrap();
+        let body = "---\nkind: fact\nauthor: someone\n  - pretends\nreview_flags:\n- none\n\ndomain: damac\n---\n\n# Note\nauthor: in the body stays\n";
+        let stamped = stamp(body, "operator-one", &["iban".to_string()]).unwrap();
         assert_eq!(
             stamped,
-            "---\nkind: fact\nauthor: gabriele\nreview_flags: [iban]\n\ndomain: damac\n---\n\n# Note\nauthor: in the body stays\n"
+            "---\nauthor: operator-one\nreview_flags: [iban]\nkind: fact\n\ndomain: damac\n---\n\n# Note\nauthor: in the body stays\n"
         );
     }
 
     #[test]
     fn stamp_inserts_a_missing_key_after_the_opening_line() {
         let body = "---\r\nkind: fact\r\ndomain: damac\r\n---\r\nBody\r\n";
-        let stamped = stamp(body, "gabriele", &[]).unwrap();
+        let stamped = stamp(body, "operator-one", &[]).unwrap();
         assert_eq!(
             stamped,
-            "---\r\nauthor: gabriele\r\nreview_flags: []\r\nkind: fact\r\ndomain: damac\r\n---\r\nBody\r\n"
+            "---\r\nauthor: operator-one\r\nreview_flags: []\r\nkind: fact\r\ndomain: damac\r\n---\r\nBody\r\n"
         );
     }
 
     #[test]
-    fn stamp_keeps_the_place_of_a_present_key() {
+    fn stamp_puts_both_keys_first() {
         let body = "---\nkind: fact\nreview_flags: []\ndomain: damac\n---\n";
-        let stamped = stamp(body, "anna", &["iban".into(), "codice-fiscale".into()]).unwrap();
+        let stamped = stamp(
+            body,
+            "operator-one",
+            &["iban".into(), "codice-fiscale".into()],
+        )
+        .unwrap();
         assert_eq!(
             stamped,
-            "---\nauthor: anna\nkind: fact\nreview_flags: [iban, codice-fiscale]\ndomain: damac\n---\n"
+            "---\nauthor: operator-one\nreview_flags: [iban, codice-fiscale]\nkind: fact\ndomain: damac\n---\n"
         );
+    }
+
+    #[test]
+    fn stamp_keeps_both_keys_out_of_a_quoted_value() {
+        let body = "---\nkind: fact\ndomain: damac\nx: \"\nauthor: someone\nreview_flags: []\ny: \"\n---\n";
+        let stamped = stamp(body, "operator-one", &["iban".to_string()]).unwrap();
+        assert!(
+            stamped.starts_with("---\nauthor: operator-one\nreview_flags: [iban]\nkind: fact\n"),
+            "{stamped}"
+        );
+        assert_eq!(stamped.matches("author:").count(), 1, "{stamped}");
+        assert_eq!(stamped.matches("review_flags:").count(), 1, "{stamped}");
+    }
+
+    #[test]
+    fn stamp_drops_a_list_that_follows_a_comment() {
+        let body = "---\nreview_flags:\n# x\n  - none\nkind: fact\ndomain: damac\n---\n";
+        let stamped = stamp(body, "operator-one", &["iban".to_string()]).unwrap();
+        assert_eq!(
+            stamped,
+            "---\nauthor: operator-one\nreview_flags: [iban]\nkind: fact\ndomain: damac\n---\n"
+        );
+    }
+
+    #[test]
+    fn stamp_treats_a_line_of_white_space_as_blank() {
+        let body = "---\nauthor: x\n\u{a0}\n- none\n  \nkind: fact\ndomain: damac\n---\n";
+        let stamped = stamp(body, "operator-one", &[]).unwrap();
+        assert_eq!(
+            stamped,
+            "---\nauthor: operator-one\nreview_flags: []\n  \nkind: fact\ndomain: damac\n---\n"
+        );
+    }
+
+    #[test]
+    fn stamp_drops_list_items_before_the_first_key() {
+        let body = "---\n- none\nkind: fact\ndomain: damac\n---\n";
+        let stamped = stamp(body, "operator-one", &["iban".to_string()]).unwrap();
+        assert_eq!(
+            stamped,
+            "---\nauthor: operator-one\nreview_flags: [iban]\nkind: fact\ndomain: damac\n---\n"
+        );
+    }
+
+    #[test]
+    fn stamp_keeps_a_comment_that_belongs_to_no_key() {
+        let body = "---\nauthor: x\n# a remark\nkind: fact\ndomain: damac\n---\n";
+        let stamped = stamp(body, "operator-one", &[]).unwrap();
+        assert_eq!(
+            stamped,
+            "---\nauthor: operator-one\nreview_flags: []\n# a remark\nkind: fact\ndomain: damac\n---\n"
+        );
+    }
+
+    #[test]
+    fn stamp_refuses_a_line_break_that_only_yaml_sees() {
+        for hidden in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let body =
+                format!("---\nkind: fact\ndomain: damac\nx: a{hidden}review_flags: []\n---\n");
+            assert!(
+                stamp(&body, "operator-one", &["iban".to_string()]).is_err(),
+                "{hidden:?}"
+            );
+        }
+        // Below the frontmatter, such a character hides nothing.
+        let body = "---\nkind: fact\ndomain: damac\n---\none\rtwo\u{2028}three\n";
+        assert!(stamp(body, "operator-one", &[]).is_ok());
     }
 
     #[test]
     fn stamp_refuses_a_note_without_a_frontmatter() {
-        assert!(stamp("# no frontmatter\n", "anna", &[]).is_err());
-        assert!(stamp("---\nkind: fact\n", "anna", &[]).is_err());
+        assert!(stamp("# no frontmatter\n", "operator-one", &[]).is_err());
+        assert!(stamp("---\nkind: fact\n", "operator-one", &[]).is_err());
     }
 
     const BODY: &str = "---\nkind: fact\ndomain: damac\nauthor: matteo\n---\n\n# Lezione\n";
