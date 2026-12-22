@@ -174,6 +174,10 @@ pub fn sync(config: &Config, force: bool, log: &dyn Fn(&str)) -> Result<Outcome,
         };
     };
 
+    // The run that held the lock may have been killed inside its swap. The
+    // lock is ours now, so nothing else can be using `.trash`.
+    restore_from_trash(config)?;
+
     // The run that held the lock may have installed this release, or a later
     // one. The first reading of the state is older than the wait, so read it
     // again, and apply the same order to what it holds now.
@@ -231,9 +235,12 @@ fn install(
     let trash = config.trash_dir();
     let content = config.content_dir();
 
-    // A previous run may have failed between steps. Clear its leftovers.
+    // A previous run may have failed between steps. Clear its leftovers, but
+    // never `.trash` without `content/`: it could be the last copy.
     remove_dir_if_present(&staging)?;
-    remove_dir_if_present(&trash)?;
+    if content.exists() {
+        remove_dir_if_present(&trash)?;
+    }
     remove_file_if_present(&download)?;
 
     let result = (|| -> Result<archive::Stats, SyncError> {
@@ -270,9 +277,7 @@ fn install(
     })();
 
     // Always drop the temporary files, on success and on failure alike.
-    let _ = remove_file_if_present(&download);
-    let _ = remove_dir_if_present(&staging);
-    let _ = remove_dir_if_present(&trash);
+    clear_temporaries(config);
 
     let stats = result?;
 
@@ -282,11 +287,24 @@ fn install(
     Ok(stats)
 }
 
+/// Removes the temporary paths of an install, and reports no failure.
+///
+/// `.trash` stays while `content/` is missing. A swap can fail, and its restore
+/// can fail too, and `.trash` then holds the only copy of the content.
+fn clear_temporaries(config: &Config) {
+    let _ = remove_file_if_present(&config.download_file());
+    let _ = remove_dir_if_present(&config.staging_dir());
+    if config.content_dir().exists() {
+        let _ = remove_dir_if_present(&config.trash_dir());
+    }
+}
+
 /// Replaces `content` with `staging`.
 ///
 /// The function moves the old directory to `trash` first, so that the window in
 /// which `content` does not exist is one rename long. If the second rename
-/// fails, the function restores the old directory.
+/// fails, the function restores the old directory. If that fails too, the old
+/// directory stays in `trash`, and the next run restores it.
 fn swap(content: &Path, staging: &Path, trash: &Path) -> Result<(), FileError> {
     let had_content = content.exists();
 
@@ -306,21 +324,34 @@ fn swap(content: &Path, staging: &Path, trash: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
-/// Puts the previous content back when a stopped run left it in `.trash`.
+/// Puts the previous content back when a stopped run left it in `.trash` and
+/// no other run holds the install lock.
 ///
-/// A run that stops between the two renames of [`swap`] leaves no `content`
-/// and the old one in `.trash`. The state file is written after the swap, so
-/// it still names that old content.
+/// A failure here is not reported. A run that goes on to install calls
+/// [`restore_from_trash`] again under the lock, and that call reports it.
 fn restore_stranded(config: &Config) {
-    let content = config.content_dir();
-    let trash = config.trash_dir();
-    if content.exists() || !trash.is_dir() {
+    if config.content_dir().exists() || !config.trash_dir().is_dir() {
         return;
     }
     // Only when no run is in its own swap right now.
     if let Ok(Some(_lock)) = lock::acquire(&config.lock_file(), Duration::ZERO) {
-        let _ = fs::rename(&trash, &content);
+        let _ = restore_from_trash(config);
     }
+}
+
+/// Renames `.trash` to `content` when `content` is missing.
+///
+/// A run that stops between the two renames of [`swap`] leaves no `content`
+/// and the old one in `.trash`. The state file is written after the swap, so
+/// it still names that old content. The caller holds the install lock, because
+/// a run inside its own swap leaves the same picture.
+fn restore_from_trash(config: &Config) -> Result<(), FileError> {
+    let content = config.content_dir();
+    let trash = config.trash_dir();
+    if content.exists() || !trash.is_dir() {
+        return Ok(());
+    }
+    fs::rename(&trash, &content).between("move", &trash, &content)
 }
 
 fn remove_dir_if_present(path: &Path) -> Result<(), FileError> {
@@ -486,6 +517,40 @@ mod tests {
         );
 
         drop(other_run);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_the_temporaries_keeps_the_trash_while_content_is_missing() {
+        let dir = temp_dir("clear-temporaries");
+        let config = Config::for_test(&dir, "https://api.example.test/v1");
+        let fill = || {
+            fs::create_dir_all(config.staging_dir()).unwrap();
+            fs::write(config.download_file(), "zip").unwrap();
+        };
+        fill();
+        fs::create_dir_all(config.trash_dir()).unwrap();
+        fs::write(config.trash_dir().join("old.md"), "old").unwrap();
+
+        clear_temporaries(&config);
+
+        assert!(!config.staging_dir().exists());
+        assert!(!config.download_file().exists());
+        assert_eq!(
+            fs::read_to_string(config.trash_dir().join("old.md")).unwrap(),
+            "old"
+        );
+
+        fill();
+        fs::create_dir_all(config.content_dir()).unwrap();
+
+        clear_temporaries(&config);
+
+        assert!(!config.staging_dir().exists());
+        assert!(!config.download_file().exists());
+        assert!(!config.trash_dir().exists());
+        assert!(config.content_dir().exists());
+
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1162,6 +1227,64 @@ mod tests {
         let kept = state::read(&config.state_file()).unwrap();
         assert_eq!(kept.hash, "c9d0e1f2");
         assert_eq!(kept.sequence, Some(300));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_waited_for_the_lock_restores_the_stranded_content() {
+        let signer = Signer::new();
+        signer.trust();
+        let archive = testutil::zip_of(&[("notes.md", b"from the server")]);
+        let server = Server::start(published(&signer, "a1b2c3d4", &archive));
+        let dir = testutil::temp_dir("sync-restore-after-lock");
+        let config = Config::for_test(&dir, &server.base());
+        // What a run leaves when it is killed between the two renames.
+        fs::create_dir_all(config.trash_dir()).unwrap();
+        fs::write(config.trash_dir().join("old.md"), "old").unwrap();
+        state::write(
+            &config.state_file(),
+            &State::with_sequence("a1b2c3d4", None),
+        )
+        .unwrap();
+
+        let held = lock::acquire(&config.lock_file(), Duration::ZERO)
+            .unwrap()
+            .expect("nothing else holds the lock");
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // The waiting run tries its first restore before it asks for the
+                // release, so that restore finds the lock held.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !server
+                    .requests()
+                    .iter()
+                    .any(|(_, path, _)| path == "/content/latest")
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the waiting run never asked for the release"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(held);
+            });
+            sync(&config, false, &quiet)
+        })
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            Outcome::UpToDate {
+                hash: "a1b2c3d4".to_string()
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(config.content_dir().join("old.md")).unwrap(),
+            "old"
+        );
+        assert!(!config.trash_dir().exists());
+        assert_eq!(downloads(&server, "a1b2c3d4"), 0);
 
         fs::remove_dir_all(&dir).unwrap();
     }

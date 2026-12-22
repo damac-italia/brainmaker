@@ -191,7 +191,7 @@ Steps:
 1. `sync::sync` creates the root directory.
 2. `sync::sync` restores content that a stopped run left in `.trash/`, through
    `sync::restore_stranded`. It acts only when `content/` is missing, `.trash/` is a
-   directory, and the install lock is free at once.
+   directory, and the install lock is free at once. Step 7 tries again when it is not.
 3. `sync::sync` reads the signed content release, with the three headers that
    `outbox::report_headers` builds: the platform, the installed hash or `none`, and the
    count of notes that wait. `remote::latest_release` checks
@@ -212,21 +212,24 @@ Steps:
 7. `sync::sync` takes the exclusive lock on `.lock`, and waits up to 30 seconds
    for another run to release it. When the lock is still held, `sync::sync`
    returns `Busy` if content is installed and `--force` was not given, and an error otherwise.
+   With the lock held, `sync::restore_from_trash` renames `.trash/` to `content/` when
+   `content/` is missing, because the run that held the lock may have been killed inside its swap.
+   If that rename fails, `sync` returns the error and deletes nothing.
 8. `sync::sync` reads `state.json` again, because the run that held the lock may
    have installed a release. It returns `UpToDate` when it installed this one, and
    applies the order rule again to the state as it stands now.
 9. `sync::sync` picks the sequence to record. A reinstall of the installed hash
    keeps the higher of the installed and the offered sequence.
 10. `sync::install` clears `.staging`, `.trash`, and `.download.zip` left by a run
-    that failed between steps.
+    that failed between steps. It clears `.trash` only when `content/` exists.
 11. `sync::install` streams the archive to `.download.zip`, stopping at 512 MiB.
 12. `sync::install` compares the byte count and the SHA-256 against the signed
     release, before the extractor opens the file.
 13. `sync::install` extracts to `.staging`. Rejected entries are counted, not fatal;
     the log line reads `Skipped N unsafe archive entries.`
 14. `sync::install` swaps the directories.
-15. `sync::install` removes the three temporary paths, on success and on failure
-    alike.
+15. `sync::clear_temporaries` removes the three temporary paths, on success and on
+    failure alike. It keeps `.trash` while `content/` is missing.
 16. `sync::install` writes `state.json` with the hash and the sequence, only after
     the swap succeeded. The lock is released when `sync` returns.
 17. `commands::sync::sync_command` keeps the result of the content step. When it is
@@ -260,8 +263,10 @@ Steps:
 2. Rename `.staging/` to `content/`.
 3. If step 2 fails and step 1 ran, rename `.trash/` back to `content/` and return the error.
 
-A run that is killed between steps 1 and 2 leaves no `content/`. Step 2 of the next `sync` renames
-`.trash/` back.
+A run that is killed between steps 1 and 2 leaves no `content/`, and so does a run whose rename in
+step 3 fails too. `.trash/` then holds the only copy of the content, and no run deletes it while
+`content/` is missing. The next `sync` renames it back, at its start or, when another run holds
+the lock then, as soon as it holds the lock itself.
 
 ### Failure paths in sync
 
@@ -451,7 +456,7 @@ sequenceDiagram
     selfupdate->>selfupdate: sha256_of(staged) == manifest sha256
     selfupdate->>staged: run --version
     staged-->>selfupdate: brainmaker <latest>
-    selfupdate->>selfupdate: swap(exe, staged, .brainmaker-old)
+    selfupdate->>selfupdate: swap(exe, staged, .brainmaker-old on Windows only)
     selfupdate->>link: copy_program(exe, <root>/bin/brainmaker)
 ```
 
@@ -488,11 +493,16 @@ Steps:
     `selfupdate::reports_version` requires the trimmed output to be exactly
     `brainmaker <version>`. This catches a build for the wrong architecture and a manifest that
     points at the wrong file.
-15. `selfupdate::apply` renames the running binary to `.brainmaker-old`,
-    then renames the staged file into place. A failure on the second rename restores the old
-    binary. A running process keeps its open image, so the swap is safe while `brainmaker` runs.
-16. `selfupdate::apply` removes the staged file on failure, and removes the
-    backup either way.
+15. `selfupdate::swap` puts the staged file in place. On Unix it is one rename over the running
+    binary, so a run that is killed here leaves either the old program or the new one. A running
+    process keeps its open image, so the swap is safe while `brainmaker` runs. Windows cannot
+    rename a file over a running program. There, `swap` renames the running binary to
+    `.brainmaker-old.exe`, then renames the staged file into place, and a failure on the second
+    rename restores the old binary. A run that is killed between the two leaves no program at its
+    path.
+16. `selfupdate::apply` removes the staged file on failure. `selfupdate::drop_backup` removes the
+    backup only when a program is in place, because the backup is the last copy otherwise. Windows
+    refuses to delete a program that runs, so the backup stays there until the next update.
 17. `selfupdate::apply` replaces `<root>/bin/brainmaker` as well, when that
     file exists and is not the file that ran. `link::same_file` decides that by canonical
     path. The `SessionStart` hook runs that copy, so an update that skipped it would leave every

@@ -52,8 +52,10 @@ release that no listed key signed stops before extraction. Zip extraction
 rejects paths that escape the directory and rejects symbolic links, and caps one
 entry at 256 MiB.
 
-The new tree replaces `content/` with two renames. When the second rename
-fails, the previous `content/` is restored. A content release also carries a
+The new tree replaces `content/` with two renames. The old tree is kept until
+the new one is in place: when the second rename fails, `sync` restores the
+previous `content/`, and when a run is stopped between the two, the next
+`sync` restores it. A content release also carries a
 sequence, and `sync` refuses a release with another hash whose sequence is not
 higher than the installed one. The run then exits 1 and the content stays as it
 was. To roll one machine back to such a release on purpose, run:
@@ -103,7 +105,7 @@ a local test server.
 first hit:
 
 1. `--config <PATH>`. A path that is not a file is an error, not a silent skip.
-2. `$BRAINMAKER_CONFIG`. A path that is not a file is an error.
+2. `$BRAINMAKER_CONFIG`. An empty value counts as absent, and a path that is not a file is an error.
 3. `brainmaker.env`, then `.brainmaker.env`, next to the running binary.
 4. `brainmaker.env`, then `.brainmaker.env`, in the working directory, on the
    first run only.

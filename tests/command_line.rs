@@ -396,6 +396,10 @@ fn a_configuration_that_does_not_load_prints_what_it_printed_before() {
         ),
         ("missing file", missing.0),
         ("missing file in the environment", missing.1),
+        (
+            "empty config variable",
+            run(&[("BRAINMAKER_CONFIG", "")], &["status"]),
+        ),
         ("file with a bad line", import(b"# x\nnonsense\n")),
         ("file with an empty key", import(b"=x\n")),
         ("file with a bad key", import(b"a b=x\n")),

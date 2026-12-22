@@ -618,7 +618,7 @@ To verify: run the three cases from a standard account, and read `%ERRORLEVEL%`.
 **Answer.** An hourly run changes nothing about the way `self-update` replaces a running program. It
 renames the running file to `.brainmaker-old.exe`, and it puts the new file in place. The code assumes
 that the rename works while the file runs. Windows refuses to delete a program while it runs, so the
-delete of the old file fails, and the code ignores that error (`let _ = fs::remove_file(&backup)` in
+delete of the old file fails, and the code ignores that error (`drop_backup` in
 `src/selfupdate.rs`). The next update deletes the file, and `uninstall` deletes every `.brainmaker*`
 file in `bin/`.
 
