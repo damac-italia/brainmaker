@@ -350,29 +350,7 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
     } else {
         match refusal.and_then(|event| event.cause) {
             Some(Cause::Signature) => {
-                let mut advice = String::from(
-                    " Its run log says that no removal key of that build signed the order. The \
-                     order stays, and the client obeys it at the first sync after its brainmaker \
-                     is a build that holds the key.",
-                );
-                match client.platform.as_deref() {
-                    Some(name) if name.starts_with("darwin-") => advice.push_str(
-                        " On a Mac with the hourly agent that happens by itself after the next \
-                         release. When that is not possible, someone must run brainmaker \
-                         uninstall there.",
-                    ),
-                    Some(_) => advice.push_str(
-                        " On any other machine someone must run brainmaker self-update there. \
-                         When that is not possible, someone must run brainmaker uninstall there.",
-                    ),
-                    None => advice.push_str(
-                        " On a Mac with the hourly agent that happens by itself after the next \
-                         release; on any other machine someone must run brainmaker self-update \
-                         there. When that is not possible, someone must run brainmaker uninstall \
-                         there.",
-                    ),
-                }
-                text.push_str(&advice);
+                text.push_str(&signature_refusal_advice(client.platform.as_deref()));
             }
             Some(Cause::Http) => text.push_str(
                 " Its run log says that it read the answer as a failed content check, as a \
@@ -389,6 +367,31 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
         }
     }
     text
+}
+
+/// The way out of a removal order that no removal key of that build signed.
+fn signature_refusal_advice(platform: Option<&str>) -> String {
+    let mut advice = String::from(
+        " Its run log says that no removal key of that build signed the order. The order \
+         stays, and the client obeys it at the first sync after its brainmaker is a build \
+         that holds the key.",
+    );
+    match platform {
+        Some(name) if name.starts_with("darwin-") => advice.push_str(
+            " On a Mac with the hourly agent that happens by itself after the next release. \
+             When that is not possible, someone must run brainmaker uninstall there.",
+        ),
+        Some(_) => advice.push_str(
+            " On any other machine someone must run brainmaker self-update there. When that \
+             is not possible, someone must run brainmaker uninstall there.",
+        ),
+        None => advice.push_str(
+            " On a Mac with the hourly agent that happens by itself after the next release; \
+             on any other machine someone must run brainmaker self-update there. When that \
+             is not possible, someone must run brainmaker uninstall there.",
+        ),
+    }
+    advice
 }
 
 /// Names what happens after a removal that stopped part-way, by platform.
