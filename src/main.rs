@@ -50,6 +50,7 @@ use std::process::ExitCode;
 
 use cause::chain;
 use cli::{Action, Args, Command, Flag};
+use commands::output;
 use commands::{
     CommandError, Recorded, admin_diagnose, admin_pull_outbox, admin_retire, admin_status,
     admin_syncs, agents, push, record, self_update, status, sync_command, uninstall,
@@ -57,10 +58,21 @@ use commands::{
 use config::Config;
 
 fn main() -> ExitCode {
-    match execute(std::env::args().skip(1)) {
+    let mut raw = Vec::new();
+    for argument in std::env::args_os().skip(1) {
+        if let Ok(argument) = argument.into_string() {
+            raw.push(argument);
+        } else {
+            output::notice(format_args!(
+                "error: an argument is not valid Unicode; run brainmaker --help"
+            ));
+            return ExitCode::FAILURE;
+        }
+    }
+    match execute(raw.into_iter()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(text) => {
-            eprintln!("error: {text}");
+            output::notice(format_args!("error: {text}"));
             ExitCode::FAILURE
         }
     }
@@ -71,22 +83,20 @@ fn main() -> ExitCode {
 /// A failure is the text that `main` prints after `error: `.
 fn execute(raw: impl Iterator<Item = String>) -> Result<(), String> {
     let args = match cli::parse(raw).map_err(|error| error.to_string())? {
-        Action::Help => {
-            print!("{}", cli::HELP);
-            return Ok(());
-        }
-        Action::AdminHelp => {
-            print!("{}", cli::ADMIN_HELP);
-            return Ok(());
-        }
+        Action::Help => return write_document(cli::HELP),
+        Action::AdminHelp => return write_document(cli::ADMIN_HELP),
         Action::Version => {
-            println!("brainmaker {}", selfupdate::CURRENT_VERSION);
-            return Ok(());
+            return write_document(&format!("brainmaker {}\n", selfupdate::CURRENT_VERSION));
         }
         Action::Run(args) => *args,
     };
 
     run(&args).map_err(|error| chain(&error))
+}
+
+/// Writes the product of the command, and reports a failed write as an error.
+fn write_document(text: &str) -> Result<(), String> {
+    output::document(text).map_err(|error| chain(&CommandError::Output(error)))
 }
 
 fn run(args: &Args) -> Result<(), CommandError> {
@@ -97,9 +107,9 @@ fn run(args: &Args) -> Result<(), CommandError> {
     let log = move |message: &str| {
         if quiet {
         } else if json {
-            eprintln!("{message}");
+            output::notice(format_args!("{message}"));
         } else {
-            println!("{message}");
+            output::line(format_args!("{message}"));
         }
     };
 
@@ -148,7 +158,8 @@ fn run(args: &Args) -> Result<(), CommandError> {
         // The hook reads stdout as JSON, so this one prints past --quiet.
         Command::SessionContext => {
             link::wait_for_sync(&config);
-            println!("{}", link::session_context(&config)?);
+            let context = link::session_context(&config)?;
+            output::document(&format!("{context}\n")).map_err(CommandError::Output)?;
             Ok(())
         }
         Command::SelfUpdate => {

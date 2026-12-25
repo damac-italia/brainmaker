@@ -14,7 +14,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Guides
 
-- [User and administrator guide](guide.md) (`guide`, verified 2026-12-22):
+- [User and administrator guide](guide.md) (`guide`, verified 2026-12-25):
   first run, content sync, outbox notes, Claude linking, local uninstall, fleet
   monitoring, diagnostics, and retiring a departed team member's clients.
 - [Build and release guide](releasing.md) (`guide`, verified 2026-12-25):
@@ -28,7 +28,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-25): commands,
   options, `admin` subcommands, outputs, LaunchAgent behavior, environment
   variables, files, and exit status.
-- [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
+- [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-25):
   Ed25519 key generation, software manifest and content release signing,
   envelope verification, and `BRAINMAKER_SIGNING_KEY`.
 - [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-25):
@@ -51,13 +51,13 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-22):
   numbered decisions (`ADR-0001` through `ADR-0021`) and the ADR template.
 
-## Unbuilt proposals
+## Design proposals
 
 - [Design: the hourly agent on Linux and Windows](design/scheduled-agent.md)
   (`reference`, verified 2026-12-20): unbuilt 2026-09-29 proposal for systemd
   and Windows scheduled agents.
 - [Design: machine-readable status, agent health, and bounded log](design/status-and-agent-health.md)
-  (`reference`, verified 2026-12-22): unbuilt 2026-09-29 proposal for
+  (`reference`, verified 2026-12-25): partly built 2026-09-29 proposal for
   `status --json`, agent health reporting, and bounded `agent.log`.
 
 ## Companion files outside `docs/`

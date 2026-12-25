@@ -82,7 +82,7 @@ After a content step that installed a release or found the installed content cur
 
 `sync` holds `.lock` while it refreshes the skill links. When another run holds the lock, `sync` skips the step without waiting, because that run swaps the content and refreshes the links itself. The step does not run after a content step that failed, was `Busy`, or was `Unreachable`. For each link it adds or removes, `sync` prints `Linked the skill <name>.` or `Unlinked the skill <name>.`; it prints nothing when there is no change, and `--quiet` hides those lines. A failure prints `notice: cannot link the skills: ...`, which `--quiet` also hides, and never changes the exit code. The step writes no run-log event and adds no field to the diagnostic report.
 
-After the content step and the skill step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs the outbox steps; their failures are notices and never change the content result. `sync` also checks the software manifest, reports a newer build in the run log, and never installs one; `--no-update-check` skips that check.
+After the content step and the skill step, `sync` asks the server for the operator name, sends notes in the outbox, and sends the diagnostic report when one is due, unless the server answered with a removal order. A content step that updated or failed still runs the outbox steps; their failures are notices and never change the content result. After a content step that did not fail, `sync` also checks the software manifest. When a newer build is published, it prints one line, which `--quiet` hides; it writes nothing about it to the run log and never installs the build. `--no-update-check` skips that check.
 
 `self-update` reads the signed software manifest, checks it against `PUBLIC_KEYS`, compares versions, downloads the build for this platform, verifies its SHA-256 against the signed manifest, and replaces the running binary after checking its exact `--version` line. It also replaces the copy under `<root>/bin/brainmaker` when that is another file, so the Claude hook does not stay on the old version. A run that finds itself current replaces an older or damaged copy there too, when the running binary is the published build; it creates no copy where none exists. `--check` reports a newer version and installs nothing; `--force` reinstalls the same version. Release notes, the five platform keys, and signing key rotation are covered in [the release guide](../releasing.md).
 
@@ -94,7 +94,7 @@ After the content step and the skill step, `sync` asks the server for the operat
 date; "<root>/bin/brainmaker" --dir "<root>" self-update --quiet; "<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check
 ```
 
-`sync` runs even when `self-update` fails. Both write to `<root>/agent.log`, so the log holds one date line per run and the errors, if any. The admin's agent runs `date` and `self-update --quiet` only. The agent uses the program copy under the root, the same file the Claude hook runs. `link` loads the agent with `launchctl bootstrap` for the account that owns the property list; a `launchctl` failure prints a notice and does not fail `link`, because launchd loads the file at the next login. An unchanged property list is neither rewritten nor reloaded. `unlink` and `uninstall` run `launchctl bootout` and remove the file. With `--claude-dir` and no `--agent-dir`, `link`, `unlink`, and `uninstall` leave the agent alone, because a link into another Claude directory, such as the installer's dry run, must not start an hourly job against its root. `--agent-dir` writes the property list to that directory and does not load it. On Windows and Linux there is no agent.
+`sync` runs even when `self-update` fails. Both write to `<root>/agent.log`, so the log holds one date line per run and the errors, if any. At the start of every `sync`, brainmaker cuts the log in place when it is over 1 MiB (1,048,576 bytes), leaving at most the last 256 KiB (262,144 bytes) from the start of a line; a failed cut changes nothing and prints nothing. The admin's agent runs `date` and `self-update --quiet` only. The agent uses the program copy under the root, the same file the Claude hook runs. `link` loads the agent with `launchctl bootstrap` for the account that owns the property list; a `launchctl` failure prints a notice and does not fail `link`, because launchd loads the file at the next login. An unchanged property list is neither rewritten nor reloaded. `unlink` and `uninstall` run `launchctl bootout` and remove the file. With `--claude-dir` and no `--agent-dir`, `link`, `unlink`, and `uninstall` leave the agent alone, because a link into another Claude directory, such as the installer's dry run, must not start an hourly job against its root. `--agent-dir` writes the property list to that directory and does not load it. On Windows and Linux there is no agent.
 
 ### Link and unlink
 
@@ -589,7 +589,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 : The last attempt and last stored report times and `sent_through`, and its temporary file.
 
 `agent.log`
-: The output of the hourly LaunchAgent, one date line per run and the errors, if any.
+: The output of the hourly LaunchAgent, one date line per run and the errors, if any. `sync` cuts it in place to at most the last 256 KiB, from the start of a line, when it is over 1 MiB.
 
 `bin/brainmaker`, `bin/.brainmaker*`
 : The program copy that the Claude hook runs, and temporary files that `link` or `self-update` leave beside it.
@@ -626,7 +626,14 @@ Provisioning file candidates, searched in order: `--config <PATH>`, `$BRAINMAKER
 | Code | Meaning |
 |---|---|
 | 0 | The content is up to date, or the update succeeded; the command ran to its end |
-| 1 | The command failed. The previous content and the previous binary are unchanged. |
+| 1 | The command failed. A failed check or download leaves the previous content and the previous program in place. |
+
+Two failures exit 1 after the new files are in place:
+
+- `sync` installed the new content and cannot write `state.json`. The next `sync` finds the old hash or none there, installs the release again, and writes the file. If the failed run used `--force` to install a release whose sequence is not higher, the next run needs `--force` too.
+- `self-update` replaced the running program and cannot replace the copy at `<root>/bin/brainmaker`. The next `self-update` with the new program replaces that copy; `--check` does not.
+
+A line that cannot be written changes no exit code: the run goes on, and the command still does its work. A JSON document, the version, the help, or the session context that cannot be written exits 1 with `error: cannot write to standard output`. A reader that closed the pipe is no error. A question that cannot be printed exits 1.
 
 A failed software check during `sync` does not change the exit code. `brainmaker` prints `notice: cannot check for a software update: ...` to standard error and exits 0, because the content is already in place. `--quiet` suppresses that notice.
 

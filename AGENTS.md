@@ -93,9 +93,11 @@ ships to clients.
   empty, in which case the binary obeys no removal orders.
 - **No panics on network data.** The release profile sets `panic = "abort"`, so
   code handling network input must not panic.
-- **Only `src/main.rs` and the files below `src/commands/` print to standard
-  output.** No other module of `brainmaker` does: each one returns a typed error
-  or reports through the `log` closure it receives.
+- **Only `src/commands/output.rs` writes to standard output and standard error.**
+  `src/main.rs` and the files below `src/commands/` call it, and no other module
+  of `brainmaker` prints: each one returns a typed error or reports through the
+  `log` closure it receives. Do not use `println!`, `print!`, `eprintln!`, or
+  `eprint!` in the program, because they panic when the write fails.
 - **No `#[allow(...)]` attributes.** Do not suppress compiler or clippy lints.
 - **Do not hand-edit managed files.** `arch sync` generates `arch.lock`,
   `.editorconfig`, `.shellcheckrc`, `clippy.toml`, and `rustfmt.toml`.

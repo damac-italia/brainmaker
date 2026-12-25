@@ -226,8 +226,10 @@ The manifest signing public key is not secret. It lives in
 `signature::PUBLIC_KEYS` and is committed; `brainmaker status` prints the
 number of trusted keys on its `signing` line. To rotate a signing key, prepend
 the new public key to the list, keep the old key, and release; drop the old key
-only after every client runs a build carrying the new key. A document verifies
-when any key in its list accepts the signature.
+only after every client runs a build carrying the new key. The old key signs
+everything, that release included, until the whole fleet holds the new one; [the
+release guide](releasing.md#the-software-key) gives the order. A document
+verifies when any key in its list accepts the signature.
 
 `brainmaker-sign keygen` creates the private key file with mode `0600` in one
 atomic `create_new` call on Unix and refuses any existing path, including
@@ -587,6 +589,7 @@ Treat synced content as known to every person who received it.
 | Answer to a note, `whoami` answer, and diagnostic report answer | 64 KiB |
 | One diagnostic report | 64 KiB, and 200 lines of the run log |
 | Run log on disk (`diagnostics.jsonl`) | 256 KiB; trimmed to newest 128 KiB past cap |
+| Agent log on disk (`agent.log`) | 1 MiB; cut in place at the start of `sync` to at most the last 256 KiB, from a line start |
 | One line of the run log | 512 bytes; longer lines are skipped |
 | Diagnostics and removal responses for one client (`admin diagnose`) | 4 MiB each |
 | `410` response carrying a removal order | 64 KiB |
@@ -601,8 +604,8 @@ Treat synced content as known to every person who received it.
 Every network and file cap reads one byte past the limit so oversized bodies
 fail rather than silently truncating. Response caps measure bytes after
 decompression. The constants are defined in the `config`, `provision`,
-`remote`, `diagnostics::report`, `diagnostics::run_log`, `admin`, and
-`admin::pull_outbox` modules.
+`remote`, `diagnostics::report`, `diagnostics::run_log`, `schedule`, `admin`,
+and `admin::pull_outbox` modules.
 
 The session context is an output, kept within 10,000 bytes because Claude
 Code moves a longer one to a file; it is shortened at a line end with a

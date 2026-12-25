@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::removal;
 use crate::uninstall;
 
-use super::CommandError;
+use super::{CommandError, output};
 
 /// `admin pull-outbox <DIR>`. It fails when a note could not be written; that
 /// note stays on the server for the next run.
@@ -44,13 +44,11 @@ pub(crate) fn admin_pull_outbox(
 pub(crate) fn admin_status(config: &Config, args: &Args) -> Result<(), CommandError> {
     let state = admin::team_state(&admin::fleet(config)?);
     if args.has(Flag::Json) {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&state).map_err(CommandError::Json)?
-        );
+        let document = serde_json::to_string_pretty(&state).map_err(CommandError::Json)?;
+        output::document(&format!("{document}\n")).map_err(CommandError::Output)?;
     } else {
         for line in admin::status_lines(&state) {
-            println!("{line}");
+            output::line(format_args!("{line}"));
         }
     }
     Ok(())
@@ -66,15 +64,13 @@ pub(crate) fn admin_syncs(config: &Config, args: &Args) -> Result<(), CommandErr
     let limit = args.limit.unwrap_or(cli::DEFAULT_SYNCS_LIMIT);
     let rows = admin::syncs(config, &selector, limit)?;
     if args.has(Flag::Json) {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).map_err(CommandError::Json)?
-        );
+        let document = serde_json::to_string_pretty(&rows).map_err(CommandError::Json)?;
+        output::document(&format!("{document}\n")).map_err(CommandError::Output)?;
     } else if rows.is_empty() {
-        println!("The server logs no sync for it.");
+        output::line(format_args!("The server logs no sync for it."));
     } else {
         for row in &rows {
-            println!("{}", admin::sync_line(row));
+            output::line(format_args!("{}", admin::sync_line(row)));
         }
     }
     Ok(())
@@ -94,18 +90,16 @@ pub(crate) fn admin_diagnose(config: &Config, args: &Args) -> Result<(), Command
     let limit = args.limit.unwrap_or(cli::DEFAULT_DIAGNOSE_LIMIT);
     let diagnoses = admin::diagnose(config, &selector, limit)?;
     if args.has(Flag::Json) {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&diagnoses).map_err(CommandError::Json)?
-        );
+        let document = serde_json::to_string_pretty(&diagnoses).map_err(CommandError::Json)?;
+        output::document(&format!("{document}\n")).map_err(CommandError::Output)?;
         return Ok(());
     }
     for (index, diagnosis) in diagnoses.iter().enumerate() {
         if index > 0 {
-            println!();
+            output::line(format_args!(""));
         }
         for line in admin::diagnosis_lines(diagnosis) {
-            println!("{line}");
+            output::line(format_args!("{line}"));
         }
     }
     Ok(())
@@ -173,8 +167,10 @@ pub(crate) fn admin_retire(
         if !stdin.is_terminal() {
             return Err(CommandError::RetireNeedsYes);
         }
-        print!("{}", admin::retire_question(&plan, outbox));
-        std::io::stdout().flush().map_err(CommandError::Question)?;
+        let question = admin::retire_question(&plan, outbox);
+        let mut stdout = std::io::stdout().lock();
+        write!(stdout, "{question}").map_err(CommandError::Question)?;
+        stdout.flush().map_err(CommandError::Question)?;
         let mut answer = String::new();
         stdin.read_line(&mut answer).map_err(CommandError::Answer)?;
         if !uninstall::is_yes(&answer) {
