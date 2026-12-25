@@ -209,9 +209,8 @@ fn pull_outbox_with_page_bytes(
 /// Notes to ask for when `failed` notes still wait: the normal page and the
 /// room those failed notes take, up to the largest page that the server gives.
 fn page_for_failures(failed: usize) -> u32 {
-    (PAGE as usize)
-        .saturating_add(failed)
-        .min(MAX_SERVER_PAGE as usize) as u32
+    let extra = u32::try_from(failed).unwrap_or(MAX_SERVER_PAGE);
+    PAGE.saturating_add(extra).min(MAX_SERVER_PAGE)
 }
 
 /// Removes every regular file in `dir` whose name starts with
