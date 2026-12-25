@@ -345,13 +345,13 @@ log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
 == release check that is too long
 exit 1
 out Checking the latest content version.
-err error: cannot read the response body from <server>/content/latest: the response body is larger than request limit: 1048576
-log command="sync" code="content.failed" cause="unreachable"
+err error: the body of <server>/content/latest is larger than the limit of 1048576 bytes
+log command="sync" code="content.failed" cause="other"
 exit 0
 out Checking the latest content version.
-err notice: cannot check the latest content version: cannot read the response body from <server>/content/latest: the response body is larger than request limit: 1048576
+err notice: cannot check the latest content version: the body of <server>/content/latest is larger than the limit of 1048576 bytes
 err notice: the installed content a1b2c3d4 stays in place.
-log command="sync" code="content.unreachable" cause="unreachable" hash="a1b2c3d4"
+log command="sync" code="content.unreachable" cause="other" hash="a1b2c3d4"
 
 == unreachable issuer
 exit 1
