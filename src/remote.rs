@@ -305,15 +305,22 @@ fn body_text(
     url: &str,
     limit: u64,
 ) -> Result<String, RemoteError> {
-    response
+    match response
         .body_mut()
         .with_config()
         .limit(limit)
         .read_to_string()
-        .map_err(|source| RemoteError::Body {
+    {
+        Ok(body) => Ok(body),
+        Err(ureq::Error::BodyExceedsLimit(_)) => Err(RemoteError::TooLarge {
+            url: url.to_string(),
+            limit,
+        }),
+        Err(source) => Err(RemoteError::Body {
             url: url.to_string(),
             source,
-        })
+        }),
+    }
 }
 
 /// Parses a body that `url` returned. `expected` names its shape in the error.
@@ -1036,6 +1043,30 @@ mod tests {
         let text = chain(&error);
         assert!(text.contains("is empty"), "got {text}");
         assert!(!dest.exists(), "the empty body stayed in the file");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_past_its_limit_is_too_large() {
+        let server = Server::start(vec![
+            Route::get("/eleven", "0123456789a"),
+            Route::get("/ten", "0123456789"),
+        ]);
+        let dir = temp_dir("remote-text-limit");
+        let config = Config::for_test(&dir, &server.base());
+        let eleven = format!("{}/eleven", server.base());
+        let ten = format!("{}/ten", server.base());
+
+        let error = fetch_text(&config, &eleven, 10).unwrap_err();
+        match error {
+            RemoteError::TooLarge { url, limit } => {
+                assert_eq!(url, eleven);
+                assert_eq!(limit, 10);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+        assert_eq!(fetch_text(&config, &ten, 10).unwrap(), "0123456789");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

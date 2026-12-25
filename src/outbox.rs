@@ -54,7 +54,7 @@ mod push;
 mod fixtures;
 
 pub use counts::{counts, counts_in, ignored_count, rejected_notes, report_headers, sent_count};
-pub use note::{MAX_SLUG_LEN, Rule, validate_name};
+pub use note::{MAX_SLUG_LEN, Rule, hides_a_line, validate_name};
 pub use operator::{MAX_NAME_LEN, read_operator, update_operator};
 #[cfg(test)]
 pub use push::Rejected;
