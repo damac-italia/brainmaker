@@ -111,9 +111,17 @@ ships to clients.
 
 - **One gate:** run `tools/check` (or `orc-build check` in an orc task). It
   runs the toolchain pin check, `sh -n` and `shellcheck` on `tools/*`,
-  `tools/fmt --check`, `cargo clippy --locked --workspace --all-targets --features sign -- -D warnings`,
-  `arch check`, and `tools/test`. Plain `cargo test` skips
-  `src/bin/brainmaker-sign.rs`; `tools/check` includes it.
+  `tools/fmt --check`, `cargo build --locked --workspace --all-targets --features sign`
+  through `clippy-driver` with warnings denied, `arch check`, and `tools/test`.
+  Plain `cargo test` skips `src/bin/brainmaker-sign.rs`; `tools/check` includes it.
+- **One build for Clippy and the tests.** `tools/check` sets
+  `RUSTC_WORKSPACE_WRAPPER` and `CLIPPY_ARGS` for the build and for `tools/test`,
+  so the tests run what Clippy compiled. Both commands need the same features and
+  the same `CARGO_INCREMENTAL`, or the crate compiles twice. Never export the two
+  variables: a release build must not go through `clippy-driver`. This is safe only
+  while `Cargo.toml` sets `unsafe_code = "forbid"`, because `clippy-driver` turns
+  off debug checks for null and misaligned pointers. A plain `tools/test` compiles
+  this crate once more, and no dependency.
 - **Keep `target/` inside the checkout.** Every build goes into `target/` of
   the checkout, which can live on a shared RAM tmpfs. Never set
   `CARGO_TARGET_DIR` in a script, `.cargo/config.toml`, or doc. The sole

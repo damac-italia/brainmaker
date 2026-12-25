@@ -29,9 +29,10 @@ tools/check
 `tools/check` is the one gate. It checks the toolchain pin, the shell scripts
 with `sh -n` and `shellcheck`, the format with `tools/fmt --check`, clippy
 with `--features sign` and warnings denied, the `arch` check, and the tests
-through `tools/test`. It needs `cargo` with Rust 1.100.1, `shellcheck`,
-`shfmt`, and the `arch` program, from `ARCH_BIN`, from `PATH`, or built from
-a checkout in `/opt/arch` or `../arch`.
+through `tools/test`. Clippy and the tests share one build, in which
+`clippy-driver` compiles this crate; release builds use plain `rustc`. It needs
+`cargo` with Rust 1.100.1, `shellcheck`, `shfmt`, and the `arch` program, from
+`ARCH_BIN`, from `PATH`, or built from a checkout in `/opt/arch` or `../arch`.
 
 `tools/test [filter]` runs all tests with `--features sign`, or only those
 whose name contains the filter. `tools/fmt [--check]` formats the Rust code and

@@ -41,6 +41,19 @@ case "$running" in
         ;;
 esac
 
+# One build serves Clippy and the tests. Cargo calls clippy-driver itself, with no
+# shell script between them, because dash drops the CARGO_BIN_EXE_* variables that
+# have a hyphen in their name. Never export the two variables: a release build must
+# not go through clippy-driver.
+clippy_driver="$(rustc --print sysroot)/bin/clippy-driver"
+if [ ! -x "$clippy_driver" ]; then
+    printf 'check: missing clippy-driver: %s\n' "$clippy_driver" >&2
+    exit 1
+fi
+with_clippy() {
+    env RUSTC_WORKSPACE_WRAPPER="$clippy_driver" CLIPPY_ARGS="-Dwarnings" "$@"
+}
+
 printf '== shell scripts\n' >&2
 for script in tools/*; do
     sh -n "$script"
@@ -50,15 +63,16 @@ shellcheck tools/*
 printf '== format\n' >&2
 tools/fmt --check
 
-# --features sign covers src/bin/brainmaker-sign.rs, which a plain build skips.
-printf '== clippy\n' >&2
-cargo clippy --locked --workspace --all-targets --features sign -- -D warnings
+# --features sign covers src/bin/brainmaker-sign.rs, which a plain build skips. Keep
+# "cargo build": "cargo test --no-run" can miss the code under #[cfg(not(test))].
+printf '== clippy and build\n' >&2
+with_clippy cargo build --locked --workspace --all-targets --features sign
 
 printf '== arch check\n' >&2
 tools/arch --version # A missing arch fails the gate here.
 tools/arch check "$repo_root"
 
 printf '== tests\n' >&2
-tools/test
+with_clippy tools/test
 
 printf 'check: ok\n' >&2
