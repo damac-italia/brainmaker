@@ -448,7 +448,7 @@ mod tests {
     #[test]
     fn reports_the_development_key_in_an_unconfigured_build() {
         // The test build sets no BRAINMAKER_CONFIG_KEY.
-        assert!(matches!(key_class(), "development" | "release"));
+        assert_eq!(key_class(), "development");
     }
 
     #[test]
