@@ -2,7 +2,7 @@
 title = "Runtime flows"
 kind = "reference"
 aliases = ["flow", "flows", "runtime-flows"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "architecture.md", "server-api.md", "security.md", "man/brainmaker.md"]
 +++
 
@@ -359,16 +359,18 @@ Steps:
    which callers test through `auth::AuthError::is_invalid_scope`, stops the run with
    a notice, and every note stays.
 8. `outbox::push` orders the notes oldest first, and sends each one through
-   `remote::post_note`.
-9. For `201`, `200`, `400`, or `413`, `outbox::push::apply_answer` checks through
+   `remote::post_note`, which follows no redirect.
+9. `outbox::push::received_month` reads the month from `received_at`. A `201` or a
+   `200` without a month does not prove that the server holds the note, so the
+   note stays and the run stops with the cause `other`. For any other `201` or
+   `200`, and for a `400` or a `413`, `outbox::push::apply_answer` checks through
    `outbox::push::at_path_now` that the path still holds the exact regular file
    that was sent. If the file changed while it was sent, it stays in `outbox/` and
    counts as settling; if it is gone, the run goes on. Otherwise, a `201` or a
-   `200` moves the note to `sent/<YYYY-MM>/`, where the month comes from
-   `received_at` (`outbox::push::received_month` gives `unknown` for any other
-   shape), and a `400` or a `413` moves it to `rejected/`. A file that cannot be
-   moved records the first error and lets the other notes go on. Every other
-   answer, and a failure to reach the server, keeps the note and stops the run.
+   `200` moves the note to `sent/<YYYY-MM>/`, and a `400` or a `413` moves it to
+   `rejected/`. A file that cannot be moved records the first error and lets the
+   other notes go on. Every other answer, and a failure to reach the server, keeps
+   the note and stops the run.
 10. `outbox::push::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
 11. `outbox::push` writes `push.json` when the run moved at least one sent note,
     even if another file could not be moved. The lock is released when `push`

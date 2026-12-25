@@ -36,15 +36,15 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Reference
 
-- [Server HTTP API](server-api.md) (`reference`, verified 2026-12-22): all
+- [Server HTTP API](server-api.md) (`reference`, verified 2026-12-25): all
   HTTP routes the server must serve, headers, error responses, diagnostic
   report wire schema and fixed word lists, and removal order wire schema.
 - [Architecture](architecture.md) (`reference`, verified 2026-12-25): system
   overview, module responsibilities, module graph, trust boundaries, and
   on-disk data model.
-- [Runtime flows](flow.md) (`reference`, verified 2026-12-22): ten runtime
+- [Runtime flows](flow.md) (`reference`, verified 2026-12-25): ten runtime
   execution paths with sequence diagrams and symbol references.
-- [Security](security.md) (`reference`, verified 2026-12-22): trust model,
+- [Security](security.md) (`reference`, verified 2026-12-25): trust model,
   sealed store guarantees and limits, trust boundaries, secret handling,
   input validation, size caps, dependency policy, and vulnerability reporting.
 - [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-22):

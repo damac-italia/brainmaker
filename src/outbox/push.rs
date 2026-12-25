@@ -168,9 +168,21 @@ pub fn push(config: &Config, log: &dyn Fn(&str)) -> Result<Pushed, OutboxError> 
                 break;
             }
         };
+        let month = received_month(&answer.body);
         match answer.status {
+            // A proxy can answer 200 for a server that never saw the note. The
+            // next note would meet the same answer, so the run stops.
+            status @ (200 | 201) if month.is_none() => {
+                pushed.stopped = Some(format!(
+                    "the server answered HTTP {status} and did not say when it received the \
+                     note, so nothing proves that it holds the note; {} note(s) stay in the outbox",
+                    total - index
+                ));
+                pushed.failure = Some(Failure::new(Cause::Other));
+                break;
+            }
             200 | 201 | 400 | 413 => {
-                apply_answer(config, note, &answer, &mut pushed, log);
+                apply_answer(config, note, &answer, month, &mut pushed, log);
             }
             status => {
                 pushed.stopped = Some(format!(
@@ -209,10 +221,14 @@ fn at_path_now(note: &Ready) -> Now {
 
 /// Files one note for a `200`, `201`, `400`, or `413` server answer, only when
 /// the path still holds the exact file that was sent.
+///
+/// `month` is what [`received_month`] read in the answer. The caller stops the
+/// run on a `200` or a `201` without one, so such an answer moves nothing here.
 fn apply_answer(
     config: &Config,
     note: Ready,
     answer: &remote::Answer,
+    month: Option<String>,
     pushed: &mut Pushed,
     log: &dyn Fn(&str),
 ) {
@@ -231,9 +247,8 @@ fn apply_answer(
             return;
         }
     }
-    match answer.status {
-        200 | 201 => {
-            let month = received_month(&answer.body);
+    match (answer.status, month) {
+        (200 | 201, Some(month)) => {
             match move_unique(&note.path, &config.sent_dir().join(month), &note.name) {
                 Ok(dest) => {
                     log(&format!(
@@ -247,7 +262,7 @@ fn apply_answer(
                 }
             }
         }
-        400 | 413 => {
+        (400 | 413, _) => {
             let reason = format!(
                 "the server refused the note with HTTP {}: {}",
                 answer.status,
@@ -439,28 +454,23 @@ fn same_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// The directory name under `sent/`: the first 7 characters of the
 /// `received_at` that the server returned, when they read `YYYY-MM`.
 ///
-/// The value reaches a path, so anything else gives `unknown`.
-fn received_month(body: &str) -> String {
+/// The value reaches a path, and it is the proof that the server holds the
+/// note, so anything else gives `None`.
+fn received_month(body: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct Received {
         received_at: String,
     }
-    let month = serde_json::from_str::<Received>(body)
-        .ok()
-        .and_then(|parsed| parsed.received_at.get(..7).map(str::to_string));
-    match month {
-        Some(month)
-            if month.len() == 7
-                && month.as_bytes()[4] == b'-'
-                && month
-                    .bytes()
-                    .enumerate()
-                    .all(|(i, b)| i == 4 || b.is_ascii_digit()) =>
-        {
-            month
+    let parsed: Received = serde_json::from_str(body).ok()?;
+    let month = parsed.received_at.get(..7)?;
+    let is_month = month.bytes().enumerate().all(|(i, b)| {
+        if i == 4 {
+            b == b'-'
+        } else {
+            b.is_ascii_digit()
         }
-        _ => "unknown".to_string(),
-    }
+    });
+    is_month.then(|| month.to_string())
 }
 
 /// The notice for a status that keeps the note.
@@ -832,6 +842,75 @@ mod tests {
     }
 
     #[test]
+    fn a_success_without_received_at_keeps_the_note_and_stops() {
+        let server = server_with(
+            write_token(),
+            vec![
+                Route::post("/outbox/2026-09-29-a.md", "<html>maintenance</html>"),
+                Route::post(
+                    "/outbox/2026-09-30-b.md",
+                    stored("2026-09-30T10:00:00+02:00"),
+                ),
+            ],
+        );
+        let (dir, config) = config_for(&server, "outbox-unproven");
+        write_note(
+            &config,
+            "2026-09-29-a.md",
+            NOTE.as_bytes(),
+            Duration::from_mins(10),
+        );
+        write_note(&config, "2026-09-30-b.md", NOTE.as_bytes(), old());
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        let stopped = pushed.stopped.expect("the run stopped");
+        assert!(stopped.contains("HTTP 200"), "got {stopped}");
+        assert!(stopped.contains("2 note(s) stay"), "got {stopped}");
+        assert_eq!(pushed.failure, Some(Failure::new(Cause::Other)));
+        assert_eq!(counts(&config).waiting, 2, "the notes stay");
+        assert!(!config.sent_dir().exists(), "nothing counts as sent");
+        let posts = server
+            .received()
+            .iter()
+            .filter(|r| r.path.starts_with("/outbox/"))
+            .count();
+        assert_eq!(posts, 1, "the run stops at the first");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_never_files_a_note_as_sent() {
+        let server = server_with(
+            write_token(),
+            vec![
+                Route::post("/outbox/2026-09-30-a.md", "")
+                    .status(302)
+                    .header("Location", "/maintenance"),
+                Route::get("/maintenance", stored("2026-09-30T10:00:00+02:00")),
+            ],
+        );
+        let (dir, config) = config_for(&server, "outbox-redirect");
+        write_note(&config, "2026-09-30-a.md", NOTE.as_bytes(), old());
+
+        let pushed = push(&config, &quiet).unwrap();
+
+        assert_eq!(counts(&config).waiting, 1, "the note stays");
+        assert_eq!(
+            pushed.failure,
+            Some(Failure {
+                cause: Cause::Http,
+                status: Some(302),
+            })
+        );
+        assert!(
+            server.received().iter().all(|r| r.path != "/maintenance"),
+            "the redirect is not followed"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_unreachable_server_keeps_the_note() {
         let server = server_with(write_token(), Vec::new());
         let dir = temp_dir("outbox-unreachable");
@@ -902,14 +981,14 @@ mod tests {
     }
 
     #[test]
-    fn a_month_the_server_garbles_reads_unknown() {
+    fn a_received_at_of_another_shape_gives_no_month() {
         assert_eq!(
-            received_month(&stored("2026-09-30T10:00:00+02:00")),
-            "2026-09"
+            received_month(&stored("2026-09-30T10:00:00+02:00")).as_deref(),
+            Some("2026-09")
         );
-        assert_eq!(received_month(&stored("../../etc")), "unknown");
-        assert_eq!(received_month(&stored("2026/09")), "unknown");
-        assert_eq!(received_month("not json"), "unknown");
+        assert_eq!(received_month(&stored("../../etc")), None);
+        assert_eq!(received_month(&stored("2026/09")), None);
+        assert_eq!(received_month("not json"), None);
     }
 
     #[test]
@@ -1001,7 +1080,8 @@ mod tests {
             status: 201,
             body: stored("2026-10-01T00:30:00+02:00"),
         };
-        apply_answer(&config, *ready, &answer, &mut pushed, &|line| {
+        let month = received_month(&answer.body);
+        apply_answer(&config, *ready, &answer, month, &mut pushed, &|line| {
             lines.borrow_mut().push(line.to_string());
         });
 
@@ -1037,7 +1117,8 @@ mod tests {
             status: 400,
             body: r#"{"error":"bad note"}"#.to_string(),
         };
-        apply_answer(&config, *ready, &answer, &mut pushed, &quiet);
+        let month = received_month(&answer.body);
+        apply_answer(&config, *ready, &answer, month, &mut pushed, &quiet);
 
         assert_eq!(fs::read(&path).unwrap().as_slice(), edited);
         assert!(!config.rejected_dir().exists());
@@ -1063,7 +1144,8 @@ mod tests {
             status: 201,
             body: stored("2026-10-01T00:30:00+02:00"),
         };
-        apply_answer(&config, *ready, &answer, &mut pushed, &quiet);
+        let month = received_month(&answer.body);
+        apply_answer(&config, *ready, &answer, month, &mut pushed, &quiet);
 
         assert!(!config.sent_dir().exists());
         assert_eq!(pushed.sent, Vec::<PathBuf>::new());

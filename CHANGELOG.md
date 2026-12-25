@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `push` and the push step of `sync` now move a note to `sent/` only when the server's answer carries the `received_at` that proves it holds the note. Before, any answer with HTTP 200 or 201 counted, so the maintenance page of a proxy, direct or behind a redirect, filed every waiting note under `sent/unknown/` while the server held none of them. Without `received_at` the note now stays in `outbox/`, and the run stops and says why. A note, a report, or an admin request that carries a body no longer follows a redirect.
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
 - A failed write to standard output or standard error no longer aborts a run: a line that cannot be written is dropped while the command still does its work, a JSON document, the version, the help, or the session context that cannot be written exits 1, a closed pipe is no error, and an argument that is not valid Unicode exits 1 with an error instead of panicking.
 
