@@ -92,9 +92,12 @@ enum BindingKind {
 
 #[derive(Serialize)]
 struct Signing {
-    software_keys: usize,
-    content_keys: usize,
-    removal_keys: usize,
+    #[serde(rename = "software_keys")]
+    software: usize,
+    #[serde(rename = "content_keys")]
+    content: usize,
+    #[serde(rename = "removal_keys")]
+    removal: usize,
 }
 
 #[derive(Serialize)]
@@ -173,9 +176,9 @@ impl<'a> Document<'a> {
                 weak: snapshot.binding.is_weak(),
             },
             signing: Signing {
-                software_keys: snapshot.software_keys,
-                content_keys: snapshot.content_keys,
-                removal_keys: snapshot.removal_keys,
+                software: snapshot.software_keys,
+                content: snapshot.content_keys,
+                removal: snapshot.removal_keys,
             },
             content: Content::new(snapshot, endpoints),
             software: Software::new(snapshot, endpoints),

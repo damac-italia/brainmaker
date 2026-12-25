@@ -88,7 +88,8 @@ fn status_json_prints_one_document() {
     for part in [CLOSED, "127.0.0.1", "http:"] {
         assert!(!text.contains(part), "{part:?} is in {text}");
     }
-    assert!(output.stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.is_empty(), "standard error: {stderr}");
     assert_eq!(json["settings"]["source"], "environment");
     assert!(matches!(
         json["key_class"].as_str(),

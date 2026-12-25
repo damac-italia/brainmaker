@@ -248,7 +248,7 @@ Each word field takes one word of a fixed list:
 | | `home_directory_path` | The store is bound to the path of the home directory, which is weak |
 | | `none` | The store is bound to nothing, which is weak |
 | `content.state` | `up_to_date` | The two hashes match, and `content/` is a directory |
-| | `stale` | The server offers a newer release, or the two hashes match and `content/` is missing. `content.present` tells which |
+| | `stale` | The server offers another release, which the next `sync` installs, or the two hashes match and `content/` is missing |
 | | `not_installed` | No hash is installed |
 | | `cannot_check` | The server gave no release that a trusted key signed. The cause can be the network, an HTTP status, or a failed signature |
 | | `not_newer` | The server offers another release whose sequence is missing or not higher than the installed one, so `sync` refuses it. The text row prints `stale` |
