@@ -5,6 +5,7 @@ All notable changes to `brainmaker` are recorded here.
 ## Unreleased
 
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
+- A failed write to standard output or standard error no longer aborts a run: a line that cannot be written is dropped while the command still does its work, a JSON document, the version, the help, or the session context that cannot be written exits 1, a closed pipe is no error, and an argument that is not valid Unicode exits 1 with an error instead of panicking.
 
 ## 0.1.12 (2026-12-22)
 

@@ -15,7 +15,7 @@ use crate::removal;
 use crate::selfupdate;
 use crate::sync;
 
-use super::CommandError;
+use super::{CommandError, output};
 
 /// `sync`: the content step, then the skills step, then the outbox steps,
 /// then the diagnostic report, then the software check.
@@ -83,7 +83,10 @@ fn skills_step(config: &Config, quiet: bool, log: &dyn Fn(&str)) {
         }
         Err(error) => {
             if !quiet {
-                eprintln!("notice: cannot link the skills: {}", chain(&error));
+                output::notice(format_args!(
+                    "notice: cannot link the skills: {}",
+                    chain(&error)
+                ));
             }
         }
     }
@@ -101,31 +104,35 @@ fn remove_on_order(
     order: &removal::Order,
     log: &dyn Fn(&str),
 ) -> Result<(), CommandError> {
-    println!("The administrator of this brainmaker ordered its removal from this machine.");
+    output::line(format_args!(
+        "The administrator of this brainmaker ordered its removal from this machine."
+    ));
     match removal::obey(config, order, log)? {
-        removal::Done::Waiting => println!(
+        removal::Done::Waiting => output::line(format_args!(
             "Another brainmaker run is installing content, so nothing was removed. The next \
              sync removes brainmaker."
-        ),
+        )),
         removal::Done::Removed {
             root_removed,
             unsent,
         } => {
-            println!("brainmaker is removed from this machine.");
+            output::line(format_args!("brainmaker is removed from this machine."));
             if !root_removed {
-                println!(
+                output::line(format_args!(
                     "The directory {} stays, with what brainmaker did not remove.",
                     config.root().display()
-                );
+                ));
             }
             match (order.outbox, unsent) {
                 (_, 0) => {}
-                (removal::Outbox::Keep, unsent) => println!(
+                (removal::Outbox::Keep, unsent) => output::line(format_args!(
                     "{unsent} note(s) that were never sent stay in {}.",
                     config.outbox_dir().display()
-                ),
+                )),
                 (removal::Outbox::Remove, unsent) => {
-                    println!("{unsent} note(s) that were never sent were removed with the outbox.");
+                    output::line(format_args!(
+                        "{unsent} note(s) that were never sent were removed with the outbox."
+                    ));
                 }
             }
         }
@@ -144,7 +151,7 @@ fn remove_on_order(
 fn outbox_steps(config: &Config, quiet: bool, log: &dyn Fn(&str), run: &mut diagnostics::Run) {
     let notice = |message: String| {
         if !quiet {
-            eprintln!("notice: {message}");
+            output::notice(format_args!("notice: {message}"));
         }
     };
     // A Mac that linked before the outbox existed never runs link again.
@@ -198,11 +205,11 @@ fn report_software_check(config: &Config, quiet: bool) {
     match selfupdate::check(config) {
         Ok(selfupdate::Check::Newer { latest, .. }) => {
             if !quiet {
-                println!(
+                output::line(format_args!(
                     "A newer brainmaker is published: {latest} (this binary is {}). Run {}.",
                     selfupdate::CURRENT_VERSION,
                     selfupdate::self_update_command()
-                );
+                ));
             }
         }
         Ok(_) => {}
@@ -210,10 +217,10 @@ fn report_software_check(config: &Config, quiet: bool) {
             // A notice, not an error. Quiet suppresses it, and the exit code
             // stays 0.
             if !quiet {
-                eprintln!(
+                output::notice(format_args!(
                     "notice: cannot check for a software update: {}",
                     chain(&error)
-                );
+                ));
             }
         }
     }
@@ -225,19 +232,27 @@ fn report(config: &Config, outcome: &sync::Outcome, quiet: bool) {
     }
     match outcome {
         sync::Outcome::UpToDate { hash } => {
-            println!("The content is up to date at {hash}.");
+            output::line(format_args!("The content is up to date at {hash}."));
         }
         // A notice, not an error: the installed content is in place and the
         // exit code stays 0. Quiet suppresses it, as it does the software one.
         sync::Outcome::Unreachable { hash, error, .. } => {
-            eprintln!("notice: cannot check the latest content version: {error}");
-            eprintln!("notice: the installed content {hash} stays in place.");
+            output::notice(format_args!(
+                "notice: cannot check the latest content version: {error}"
+            ));
+            output::notice(format_args!(
+                "notice: the installed content {hash} stays in place."
+            ));
         }
         // A notice, for the same reason: another run is installing, and the
         // content on disk stays usable. The exit code stays 0.
         sync::Outcome::Busy { hash } => {
-            eprintln!("notice: another brainmaker run is installing content.");
-            eprintln!("notice: the installed content {hash} stays in place.");
+            output::notice(format_args!(
+                "notice: another brainmaker run is installing content."
+            ));
+            output::notice(format_args!(
+                "notice: the installed content {hash} stays in place."
+            ));
         }
         sync::Outcome::Updated {
             previous,
@@ -245,12 +260,12 @@ fn report(config: &Config, outcome: &sync::Outcome, quiet: bool) {
             stats,
         } => {
             let from = previous.as_deref().unwrap_or("<none>");
-            println!(
+            output::line(format_args!(
                 "Updated the content from {from} to {hash}: {} files, {} bytes, in {}.",
                 stats.files,
                 stats.bytes,
                 config.content_dir().display()
-            );
+            ));
         }
         // `sync_command` obeys the order before it reports an outcome.
         sync::Outcome::Removal(_) => {}

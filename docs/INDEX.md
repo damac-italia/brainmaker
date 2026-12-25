@@ -2,7 +2,7 @@
 title = "Documentation index"
 kind = "index"
 aliases = ["index", "docs", "table-of-contents"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["guide.md", "releasing.md", "server-api.md", "architecture.md", "flow.md", "security.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/INDEX.md", "design/scheduled-agent.md", "design/status-and-agent-health.md"]
 +++
 
@@ -24,7 +24,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Manual pages
 
-- [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-22): commands,
+- [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-25): commands,
   options, `admin` subcommands, outputs, LaunchAgent behavior, environment
   variables, files, and exit status.
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
@@ -39,7 +39,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Server HTTP API](server-api.md) (`reference`, verified 2026-12-22): all
   HTTP routes the server must serve, headers, error responses, diagnostic
   report wire schema and fixed word lists, and removal order wire schema.
-- [Architecture](architecture.md) (`reference`, verified 2026-12-22): system
+- [Architecture](architecture.md) (`reference`, verified 2026-12-25): system
   overview, module responsibilities, module graph, trust boundaries, and
   on-disk data model.
 - [Runtime flows](flow.md) (`reference`, verified 2026-12-22): ten runtime

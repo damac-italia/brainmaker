@@ -3,7 +3,7 @@ title = "brainmaker(1)"
 kind = "man"
 section = 1
 aliases = ["brainmaker", "sync", "outbox", "admin-cli", "removal-order"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.env.md", "brainmaker-sign.md"]
 +++
 
@@ -626,6 +626,8 @@ Provisioning file candidates, searched in order: `--config <PATH>`, `$BRAINMAKER
 |---|---|
 | 0 | The content is up to date, or the update succeeded; the command ran to its end |
 | 1 | The command failed. The previous content and the previous binary are unchanged. |
+
+A line that cannot be written changes no exit code: the run goes on, and the command still does its work. A JSON document, the version, the help, or the session context that cannot be written exits 1 with `error: cannot write to standard output`. A reader that closed the pipe is no error. A question that cannot be printed exits 1.
 
 A failed software check during `sync` does not change the exit code. `brainmaker` prints `notice: cannot check for a software update: ...` to standard error and exits 0, because the content is already in place. `--quiet` suppresses that notice.
 
