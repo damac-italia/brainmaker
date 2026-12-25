@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{LinkError, MAX_LINKS};
-use crate::files::{FileContext, FileError};
+use crate::files::{self, FileContext, FileError};
 
 /// Reads the text of `path`, or `None` when no file is there.
 ///
@@ -49,7 +49,8 @@ fn link_target(path: &Path) -> Result<PathBuf, LinkError> {
 }
 
 /// Replaces `path` with `text` through a temporary file and a rename, so that
-/// a run that stops part-way leaves the previous file whole.
+/// a run that stops part-way, or a power loss, leaves the previous file or the
+/// new one whole.
 ///
 /// When `path` is a symbolic link, the file it names is replaced and the link
 /// stays, which is what a plain write did. The mode of an existing file is
@@ -70,6 +71,7 @@ pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), LinkError> {
 
     let result = (|| -> Result<(), FileError> {
         fs::write(&staged, text).at("write", &staged)?;
+        files::flush(&staged)?;
         if let Ok(meta) = fs::metadata(&target) {
             fs::set_permissions(&staged, meta.permissions()).at("set the mode on", &staged)?;
         }

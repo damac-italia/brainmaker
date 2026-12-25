@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -107,7 +107,7 @@ for the rest of its lifetime, which the server sets to 10 minutes.
 | Disk to the network | The run log and machine state in the diagnostic report | The log must be a regular file and no symbolic link. Each line is parsed into a typed event, and a line of another shape or longer than 512 bytes is skipped. Every word must be in its fixed list, and every number, content hash, version, and time must pass its rule. The report is written from checked values, never from raw file bytes. At most 200 lines and 64 KiB per report, one report in 30 minutes, one run at a time under `.diagnostics.lock`. |
 | Disk to Claude | The file names in `outbox/rejected/` that the session context carries | At most 5 notes, newest first by modification time; a name is shown only when it is at most 120 bytes of ASCII letters, digits, `-`, `_`, and `.`, and any other name is only counted; the rule beside each name comes from a new check of the note, never from `<name>.reason.txt`, so no text of the reason file or of the note enters the context, and a missing or damaged reason file changes nothing. The context tells Claude to tell the operator first, write a corrected copy into `outbox/` under a valid name, and only then remove the rejected note and its `.reason.txt`, to ask the operator before removing an empty note, and not to open or copy a symbolic link. |
 | Content API to disk | The operator name from `whoami` | Written only when it matches `^[a-z0-9][a-z0-9-]{0,31}$`, as the name and one line feed |
-| Content API to disk | The answer to a note | The month for `sent/` must read `YYYY-MM`, or the note goes to `sent/unknown/`. The reason for `rejected/` loses every control character. |
+| Content API to disk | The answer to a note | The month for `sent/` must read `YYYY-MM`, or the note stays in `outbox/` and the run stops. The request follows no redirect. The reason for `rejected/` loses every control character. |
 | Server text to the terminal | An error message | Collapsed onto one line, cut at 200 characters, and stripped of every control character and every character that changes text direction |
 | Content API to disk | A note that `admin pull-outbox` writes | Operator, client ID, note name, `received_at`, kind, domain, and each flag are checked again, and the text must match its size and SHA-256. The file name is built from checked values alone. A hard link from a flushed temporary file never replaces an existing file. On Unix, the target directory is flushed before the page's notes are acknowledged, so the file names survive a power loss. `author` and `review_flags` are always written from the server's values, and both come first in the frontmatter, before any line of the operator, so an open quote in the note cannot hide them. A frontmatter with a line break other than LF or CRLF is refused, because a YAML reader could find a second key behind it. |
 | Content API to the terminal and dashboard | The fleet view and sync log | Typed parse that refuses unknown fields; client ID, operator, and time rules; control characters stripped from every printed value |
@@ -234,12 +234,19 @@ atomic `create_new` call on Unix and refuses any existing path, including
 symbolic links, so a key is never written with looser permissions or through a
 link.
 
-The sealed store is written to a mode `0600` temporary file and renamed over
-`config.enc` so a crash never leaves a partial file. After a successful import,
-`brainmaker` deletes the plain provisioning file unless `--keep-config` is
-passed (which prints a warning on every run because the file holds the client
-secret). A deletion failure prints a warning instructing the operator to remove
-the file manually.
+The sealed store is written to a mode `0600` temporary file, flushed to the
+disk, and renamed over `config.enc`, so neither a crash nor a power loss leaves
+a partial file. On Unix the directory is flushed after the rename. The import
+then opens `config.enc` again, with a key that it derives anew, and compares the
+settings in it with the ones it read. When the store does not open, or holds
+other settings, the run fails and the provisioning file stays. The import also
+refuses a provisioning file that lies at the path of `config.enc` or of its
+temporary file, because it would write over the only copy.
+
+After a successful import, `brainmaker` deletes the plain provisioning file
+unless `--keep-config` is passed (which prints a warning on every run because
+the file holds the client secret). A deletion failure prints a warning
+instructing the operator to remove the file manually.
 
 Provisioning discovery looks only for `brainmaker.env` and `.brainmaker.env`,
 never a bare `.env`, so running inside an unrelated project cannot import and

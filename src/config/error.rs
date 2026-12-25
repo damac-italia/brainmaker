@@ -39,6 +39,21 @@ pub enum ConfigError {
     StoreNotText(#[source] std::str::Utf8Error),
     #[error("the stored configuration is damaged")]
     StoreDamaged(#[source] ProvisionError),
+    /// The import wrote a store that holds other settings than the file. The
+    /// text names the two paths, and no value.
+    #[error(
+        "the settings in {} do not match {} after the import, so the file stays",
+        store.display(),
+        file.display()
+    )]
+    StoreDiffers { store: PathBuf, file: PathBuf },
+    /// The provisioning file is the store, or the temporary file beside it.
+    #[error(
+        "cannot import {}, because the import writes the sealed settings there. \
+         Move the file to another directory and name it with --config <PATH>.",
+        path.display()
+    )]
+    InPlaceOfStore { path: PathBuf },
     #[error(
         "brainmaker is not provisioned. Put the brainmaker.env file that your \
          administrator sent you next to the binary and run it again, or name it \

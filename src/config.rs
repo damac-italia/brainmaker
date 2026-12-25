@@ -131,10 +131,46 @@ fn stored_settings(store: &Path) -> Result<Settings, ConfigError> {
     provision::parse(text).map_err(ConfigError::StoreDamaged)
 }
 
+/// Fails when the provisioning file is the store or its temporary file, also
+/// through a symbolic link.
+///
+/// The import would write over the file before the store is proved, or delete
+/// the new store in place of the file.
+fn check_apart(file: &Path, store: &Path) -> Result<(), ConfigError> {
+    let same = |other: &Path| match (file.canonicalize(), other.canonicalize()) {
+        (Ok(file), Ok(other)) => file == other,
+        _ => false,
+    };
+    if same(store) || same(&secretstore::temporary_path(store)) {
+        return Err(ConfigError::InPlaceOfStore {
+            path: file.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// Fails when the settings that the store gave back are not the ones of the
+/// file. The error names the two paths, and no value.
+fn check_stored(
+    stored: &Settings,
+    settings: &Settings,
+    store: &Path,
+    file: &Path,
+) -> Result<(), ConfigError> {
+    if stored == settings {
+        return Ok(());
+    }
+    Err(ConfigError::StoreDiffers {
+        store: store.to_path_buf(),
+        file: file.to_path_buf(),
+    })
+}
+
 /// Reads the settings from a provisioning file or the sealed store.
 ///
-/// An import writes the sealed store first, and then removes the provisioning
-/// file unless the user asked to keep it.
+/// An import writes the sealed store first, and reads it back. Only a store
+/// that opens and holds the same settings lets the import remove the
+/// provisioning file, unless the user asked to keep it.
 fn read_settings(
     options: &Options,
     store: &Path,
@@ -144,6 +180,7 @@ fn read_settings(
     let mut settings = Settings::default();
 
     if let Some(path) = provision::find(options.config.as_deref(), store.is_file())? {
+        check_apart(&path, store)?;
         let (read, unknown_lines) = provision::read(&path)?;
         settings = read;
         if let Err(source) = check_importable(&settings) {
@@ -151,6 +188,9 @@ fn read_settings(
         }
         let sealed = secretstore::seal(settings.to_text().as_bytes())?;
         secretstore::write_owner_only(store, &sealed)?;
+        // The store is about to be the only copy of the credential. An error
+        // here ends the run, and the provisioning file stays.
+        check_stored(&stored_settings(store)?, &settings, store, &path)?;
         log(&format!(
             "Imported the configuration from {}",
             path.display()
@@ -695,7 +735,8 @@ mod tests {
         let (imported, stored) = load(&options);
         assert!(!file.exists(), "the import leaves the file");
         options.config = None;
-        let (loaded, _) = load(&options);
+        let (loaded, stored_again) = load(&options);
+        assert!(stored == stored_again, "the second run changes the store");
 
         std::fs::remove_dir_all(&dir).unwrap();
         (file.display().to_string(), imported, loaded, stored)
@@ -732,6 +773,72 @@ mod tests {
                 holds_no_part_of("hT5xLq8dVn3b", shown);
             }
         }
+    }
+
+    #[test]
+    fn an_import_keeps_a_quoted_value_and_opens_again() {
+        let text = USABLE.replace("hT5xLq8dVn3b", "\"'hT5xLq8dVn3b'\"");
+        let (_, imported, loaded, stored) = import_then_load(&text);
+
+        // The failure message leaves out the store, which holds the secret.
+        assert!(
+            stored.contains("SWETSI_CLIENT_SECRET=\"'hT5xLq8dVn3b'\"\n"),
+            "the store changes the quoted secret"
+        );
+        assert!(loaded.is_empty(), "got {loaded:?}");
+        for shown in &imported {
+            holds_no_part_of("'hT5xLq8dVn3b'", shown);
+        }
+    }
+
+    #[test]
+    fn a_store_that_differs_from_the_file_is_an_error_without_a_value() {
+        let (store, file) = (Path::new("config.enc"), Path::new("given.env"));
+        let settings = file_settings("the-client-id", "state/current");
+        assert!(check_stored(&settings.clone(), &settings, store, file).is_ok());
+
+        let other = file_settings("another-id", "state/current");
+        let error = check_stored(&other, &settings, store, file).unwrap_err();
+        assert_eq!(
+            chain(&error),
+            "the settings in config.enc do not match given.env after the import, \
+             so the file stays"
+        );
+        for shown in [chain(&error), format!("{error:?}")] {
+            for value in [TEST_SECRET, "the-client-id", "another-id"] {
+                holds_no_part_of(value, &shown);
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_refuses_a_file_in_the_place_of_the_store() {
+        let dir = crate::testutil::temp_dir("import-in-place");
+        let confidential = dir.join("root").join("confidential");
+        std::fs::create_dir_all(&confidential).unwrap();
+        for name in ["config.enc", "config.tmp"] {
+            let file = confidential.join(name);
+            std::fs::write(&file, USABLE).unwrap();
+            let options = Options {
+                root: Some(dir.join("root")),
+                config: Some(file.clone()),
+                ..Options::default()
+            };
+
+            let error = Config::load(&options, &|_: &str| {}).unwrap_err();
+
+            assert!(
+                matches!(&error, ConfigError::InPlaceOfStore { path } if *path == file),
+                "got {}",
+                chain(&error)
+            );
+            assert!(
+                std::fs::read_to_string(&file).unwrap() == USABLE,
+                "the refused import changed {name}"
+            );
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

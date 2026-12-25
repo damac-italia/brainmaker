@@ -4,7 +4,9 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `push` and the push step of `sync` now move a note to `sent/` only when the server's answer carries the `received_at` that proves it holds the note. Before, any answer with HTTP 200 or 201 counted, so the maintenance page of a proxy, direct or behind a redirect, filed every waiting note under `sent/unknown/` while the server held none of them. Without `received_at` the note now stays in `outbox/`, and the run stops and says why. A note, a report, or an admin request that carries a body no longer follows a redirect.
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
+- The import of a provisioning file now flushes the sealed store to the disk, opens it again, and compares the settings before it deletes the file. When the store does not read back, the run fails and the file stays. A value that is itself in quotes no longer loses them after the first run, and a provisioning file at the path of the store is refused. `link` and `self-update` also flush `settings.json`, `CLAUDE.md`, and the program copy before they replace them.
 - `admin diagnose` now names a client that stopped syncing, says when a silent client has no report that the server deletes reports after 30 days by default, says when it could not read a machine's Claude settings, and tells the administrator to update a client whose build refused the removal order's key or run `brainmaker uninstall` when that is not possible.
 - `admin retire` now names each client older than 0.1.10 after it stores the orders, and no longer says every client removes brainmaker at its next sync when every client is too old.
 - `admin status` now marks retired unregistered clients and all-retired operators, adds `retired` to each unregistered client in its JSON, and its manual explains that `waiting` and `outbox_pending` were counted before the last sync sent its notes.

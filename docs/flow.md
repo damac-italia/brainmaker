@@ -39,6 +39,9 @@ sequenceDiagram
         config->>config: check_importable(settings)
         config->>secretstore: seal(text)
         config->>secretstore: write_owner_only(config.enc)
+        config->>secretstore: open(config.enc)
+        secretstore-->>config: KEY=VALUE text
+        config->>config: compare with the settings of the file
         config->>config: remove the file unless --keep-config
     else no file, and config.enc exists
         config->>secretstore: open(config.enc)
@@ -58,12 +61,15 @@ Steps:
 2. `provision::find` searches up to four locations in order and returns the
    first hit. A `--config` or `$BRAINMAKER_CONFIG` path that is not a file fails the run. The fourth
    location, the working directory, is searched only while `config.enc` does not yet exist.
-3. On a hit, `config::read_settings` reads the file, and
+3. On a hit, `config::check_apart` refuses a file at the path of the store or of
+   its temporary file. `config::read_settings` reads the file, and
    `config::check_importable` checks the credential values and the ten routes. A file
    that fails here changes nothing: the previous store and the file itself stay in
    place.
 4. `config::read_settings` seals the parsed settings, and writes
-   `confidential/config.enc` with mode `0600` inside a `0700` directory.
+   `confidential/config.enc` with mode `0600` inside a `0700` directory. It then opens the
+   store again and compares the settings in it with the ones of the file. A store that does not
+   open, or that differs, fails the run here, and the plain file stays.
 5. `config::read_settings` logs a warning for each line of the file whose key this version
    does not know, by its number alone. It logs another when the system gives no machine identifier,
    because the store is then bound to the home directory path or to nothing.
@@ -359,16 +365,18 @@ Steps:
    which callers test through `auth::AuthError::is_invalid_scope`, stops the run with
    a notice, and every note stays.
 8. `outbox::push` orders the notes oldest first, and sends each one through
-   `remote::post_note`.
-9. For `201`, `200`, `400`, or `413`, `outbox::push::apply_answer` checks through
+   `remote::post_note`, which follows no redirect.
+9. `outbox::push::received_month` reads the month from `received_at`. A `201` or a
+   `200` without a month does not prove that the server holds the note, so the
+   note stays and the run stops with the cause `other`. For any other `201` or
+   `200`, and for a `400` or a `413`, `outbox::push::apply_answer` checks through
    `outbox::push::at_path_now` that the path still holds the exact regular file
    that was sent. If the file changed while it was sent, it stays in `outbox/` and
    counts as settling; if it is gone, the run goes on. Otherwise, a `201` or a
-   `200` moves the note to `sent/<YYYY-MM>/`, where the month comes from
-   `received_at` (`outbox::push::received_month` gives `unknown` for any other
-   shape), and a `400` or a `413` moves it to `rejected/`. A file that cannot be
-   moved records the first error and lets the other notes go on. Every other
-   answer, and a failure to reach the server, keeps the note and stops the run.
+   `200` moves the note to `sent/<YYYY-MM>/`, and a `400` or a `413` moves it to
+   `rejected/`. A file that cannot be moved records the first error and lets the
+   other notes go on. Every other answer, and a failure to reach the server, keeps
+   the note and stops the run.
 10. `outbox::push::move_unique` adds `-2`, `-3`, and so on to a name that is taken.
 11. `outbox::push` writes `push.json` when the run moved at least one sent note,
     even if another file could not be moved. The lock is released when `push`
