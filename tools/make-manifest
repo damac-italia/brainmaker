@@ -3,11 +3,15 @@
 #
 # Writes the brainmaker software manifest for a directory of built binaries.
 #
-# Usage: tools/make-manifest <dist-dir> <version>
+# Usage: tools/make-manifest <dist-dir> <version> [<platform-key>...]
 #
 # The script reads every file in <dist-dir> named
 #   brainmaker-<version>-<platform-key>[.exe]
 # computes its SHA-256, and writes <dist-dir>/manifest.json.
+#
+# With one or more platform keys, the directory must hold exactly those
+# platforms. A missing or an unexpected one is an error, and the script then
+# writes no manifest. Without keys, any set of at least one platform passes.
 #
 # The manifest carries no URL. Each client derives the download address from
 # the base URL in its own provisioning file, so this manifest names no host and
@@ -17,13 +21,14 @@
 #   tools/make-manifest dist 0.2.0
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    printf 'usage: %s <dist-dir> <version>\n' "$0" >&2
+if [ "$#" -lt 2 ]; then
+    printf 'usage: %s <dist-dir> <version> [<platform-key>...]\n' "$0" >&2
     exit 2
 fi
 
 dist=$1
 version=$2
+shift 2 # The expected platform keys remain, if any.
 
 if [ ! -d "$dist" ]; then
     printf 'error: %s is not a directory\n' "$dist" >&2
@@ -59,6 +64,8 @@ sha256() {
 
 entries=""
 count=0
+differs=false
+found=/ # Every key read so far. No file name holds the separator "/".
 
 for path in "$dist"/brainmaker-"$version"-*; do
     [ -f "$path" ] || continue
@@ -73,6 +80,14 @@ for path in "$dist"/brainmaker-"$version"-*; do
         exit 1
     fi
 
+    case "$found" in
+        */"$key"/*)
+            printf 'error: two files give the platform %s\n' "$key" >&2
+            exit 1
+            ;;
+    esac
+    found="$found$key/"
+
     sum=$(sha256 "$path")
     printf '  %s  %s  %s\n' "$key" "$sum" "$name" >&2
 
@@ -84,7 +99,28 @@ for path in "$dist"/brainmaker-"$version"-*; do
       \"sha256\": \"$sum\"
     }"
     count=$((count + 1))
+
+    # With no expected keys, every platform is welcome.
+    [ "$#" -gt 0 ] || continue
+    for expected in "$@"; do
+        [ "$expected" != "$key" ] || continue 2
+    done
+    printf 'error: unexpected platform: %s\n' "$key" >&2
+    differs=true
 done
+
+for expected in "$@"; do
+    case "$found" in
+        */"$expected"/*) ;;
+        *)
+            printf 'error: missing platform: %s\n' "$expected" >&2
+            differs=true
+            ;;
+    esac
+done
+if [ "$differs" = true ]; then
+    exit 1
+fi
 
 if [ "$count" -eq 0 ]; then
     printf 'error: %s holds no file named brainmaker-%s-<platform-key>\n' "$dist" "$version" >&2

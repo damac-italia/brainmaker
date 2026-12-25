@@ -17,10 +17,11 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [User and administrator guide](guide.md) (`guide`, verified 2026-12-22):
   first run, content sync, outbox notes, Claude linking, local uninstall, fleet
   monitoring, diagnostics, and retiring a departed team member's clients.
-- [Build and release guide](releasing.md) (`guide`, verified 2026-12-22):
+- [Build and release guide](releasing.md) (`guide`, verified 2026-12-25):
   signing keys and rotation, GitHub secrets, Forgejo CI versus GitHub release
   workflows, release steps, local builds, `tools/make-manifest`,
-  `tools/release-notes`, `tools/retry-release`, and contributing.
+  `tools/check-store`, `tools/release-notes`, `tools/retry-release`, and
+  contributing.
 
 ## Manual pages
 
