@@ -137,7 +137,10 @@ fn stored_settings(store: &Path) -> Result<Settings, ConfigError> {
 /// The import would write over the file before the store is proved, or delete
 /// the new store in place of the file.
 fn check_apart(file: &Path, store: &Path) -> Result<(), ConfigError> {
-    let same = |other: &Path| matches!((file.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    let same = |other: &Path| match (file.canonicalize(), other.canonicalize()) {
+        (Ok(file), Ok(other)) => file == other,
+        _ => false,
+    };
     if same(store) || same(&secretstore::temporary_path(store)) {
         return Err(ConfigError::InPlaceOfStore {
             path: file.to_path_buf(),
