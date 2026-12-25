@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::LinkError;
 use crate::config::Config;
-use crate::files::{FileContext, FileError};
+use crate::files::{self, FileContext, FileError};
 
 /// Puts the running binary where the hook can still find it, and returns that
 /// path.
@@ -59,6 +59,7 @@ pub fn copy_program(from: &Path, to: &Path) -> Result<(), LinkError> {
     let staged = parent.join(format!(".{}-{}.new", program_name(), std::process::id()));
     let result = (|| -> Result<(), FileError> {
         fs::copy(from, &staged).between("copy", from, &staged)?;
+        files::flush(&staged)?;
         #[cfg(unix)]
         set_executable(&staged)?;
         fs::rename(&staged, to).between("move", &staged, to)

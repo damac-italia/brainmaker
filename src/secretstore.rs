@@ -30,7 +30,7 @@ use ring::hkdf;
 use ring::rand::{SecureRandom, SystemRandom};
 use thiserror::Error;
 
-use crate::files::{FileContext, FileError};
+use crate::files::{self, FileContext, FileError};
 
 /// A store that cannot be sealed or opened. No variant holds a value of the
 /// store, or the key.
@@ -322,6 +322,9 @@ pub fn temporary_path(path: &Path) -> PathBuf {
 }
 
 /// Writes `bytes` so that only the owner can read the file.
+///
+/// The bytes, and on Unix the new name, are on the disk when this returns. An
+/// import deletes the provisioning file next, perhaps on another file system.
 pub fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).at("create the directory", parent)?;
@@ -332,9 +335,14 @@ pub fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     // Write through a temporary file, so a crash never leaves a partial file.
     let temp = temporary_path(path);
     std::fs::write(&temp, bytes).at("write", &temp)?;
+    files::flush(&temp)?;
     #[cfg(unix)]
     restrict_file(&temp)?;
     std::fs::rename(&temp, path).between("rename", &temp, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        files::flush_directory(parent)?;
+    }
     Ok(())
 }
 
@@ -390,6 +398,25 @@ mod tests {
         assert!(open(b"").is_err());
         assert!(open(b"BMKR1").is_err());
         assert!(open(b"NOPE1234567890123456789012345678").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_store_and_its_directory_are_for_the_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::temp_dir("store-mode");
+        let parent = dir.join("confidential");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = parent.join("config.enc");
+
+        write_owner_only(&store, b"sealed").unwrap();
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&store), 0o600);
+        assert_eq!(mode(&parent), 0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

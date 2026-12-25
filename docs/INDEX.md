@@ -30,7 +30,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
   Ed25519 key generation, software manifest and content release signing,
   envelope verification, and `BRAINMAKER_SIGNING_KEY`.
-- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-22):
+- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-25):
   provisioning file syntax, discovery order, credential and route keys,
   validation rules, environment overrides, and sealing.
 

@@ -356,6 +356,30 @@ pub fn remove_bridge(
     Ok(report)
 }
 
+/// Removes each piece of the bridge that can go, and returns the error of each
+/// piece that stays. Prints nothing.
+///
+/// A removal order runs this in place of [`remove_bridge`]: nobody is there to
+/// repair a file, and the content must go all the same. A damaged file stays
+/// as it is, and the pieces after it still go. The `LaunchAgent` is not one of
+/// the pieces, because the caller removes it last.
+pub fn remove_bridge_pieces(content: &Path, claude: &Path) -> (Report, Vec<LinkError>) {
+    let mut report = Report::default();
+    let mut stayed = Vec::new();
+    if let Err(error) = unlink_skills(content, claude, &mut report) {
+        stayed.push(error);
+    }
+    match write_settings(claude, None) {
+        Ok(changed) => report.settings_changed = changed,
+        Err(error) => stayed.push(error),
+    }
+    match write_briefing(content, claude, None) {
+        Ok(changed) => report.briefing_changed = changed,
+        Err(error) => stayed.push(error),
+    }
+    (report, stayed)
+}
+
 /// Prints what the run changed.
 ///
 /// `installing` picks the verb, so an unlink does not report that it wrote the
