@@ -24,6 +24,9 @@
 //! A removal that the administrator ordered can take the outbox too: the
 //! order says which, and [`Notes`] carries the choice. See [`crate::removal`].
 //!
+//! Under such an order alone, a piece of the bridge that cannot be changed,
+//! such as a damaged block in `CLAUDE.md`. [`Bridge`] says why.
+//!
 //! Everything it did not write. The root goes entry by entry, never as a
 //! whole, so a file of yours inside it survives, and so does the directory
 //! that holds it. A root reached through a symbolic link loses the link, and
@@ -84,6 +87,9 @@ pub enum UninstallError {
 pub struct Report {
     /// What came out of the Claude configuration directory.
     pub bridge: link::Report,
+    /// Why each piece of the bridge that stayed could not go. Always empty with
+    /// [`Bridge::MustGo`], where such a piece ends the run.
+    pub bridge_left: Vec<String>,
     /// Paths removed under the root, in the order they went. The `bin` and
     /// `confidential` directories that held some of them are not listed.
     pub removed: Vec<PathBuf>,
@@ -97,6 +103,17 @@ pub struct Report {
     /// Notes that were never sent: the ones that waited, and the ones that
     /// were rejected. They stay with the outbox, or go with it.
     pub unsent: usize,
+}
+
+/// What a run does when a piece of the bridge cannot be removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bridge {
+    /// The run stops before it touches the root. A person runs `uninstall`, and
+    /// can repair the file and run it again.
+    MustGo,
+    /// The piece stays, and everything else goes. A removal order asks for
+    /// this: nobody is there to repair the file, and the content must go.
+    MayStay,
 }
 
 /// What a run does with the outbox.
@@ -144,11 +161,16 @@ pub fn is_yes(answer: &str) -> bool {
 /// brainmaker wrote under the root of `layout`, then the root when it is
 /// empty. Changes nothing when the root exists but is not recognised.
 ///
+/// `bridge` says whether a piece of the bridge that cannot go ends the run, and
 /// `notes` says whether the outbox stays.
+///
+/// With [`Bridge::MayStay`], the run does not touch the agent in `agents`: a
+/// removal order takes it last, after this function.
 pub fn uninstall(
     layout: &Layout,
     claude: &Path,
     agents: Option<&Agents>,
+    bridge: Bridge,
     notes: Notes,
     log: &dyn Fn(&str),
 ) -> Result<Report, UninstallError> {
@@ -175,7 +197,16 @@ pub fn uninstall(
         .as_deref()
         .is_some_and(|exe| link::same_file(exe, &link::installed_program(root)));
 
-    report.bridge = link::remove_bridge(&layout.content_dir(), claude, agents)?;
+    match bridge {
+        Bridge::MustGo => {
+            report.bridge = link::remove_bridge(&layout.content_dir(), claude, agents)?;
+        }
+        Bridge::MayStay => {
+            let (removed, stayed) = link::remove_bridge_pieces(&layout.content_dir(), claude);
+            report.bridge = removed;
+            report.bridge_left = stayed.iter().map(|error| chain(error)).collect();
+        }
+    }
     if report.bridge.changed() {
         link::describe(&report.bridge, false, log);
     }
@@ -506,7 +537,7 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let report = uninstall(&layout, &claude, None, Notes::Keep, &log).unwrap();
+        let report = uninstall(&layout, &claude, None, Bridge::MustGo, Notes::Keep, &log).unwrap();
 
         assert!(report.root_removed, "left {:?}", report.left);
         assert!(!root.exists());
@@ -545,7 +576,8 @@ mod tests {
         );
         let layout = Layout::resolve(Some(&root)).unwrap();
 
-        let report = uninstall(&layout, &claude, None, Notes::Keep, &quiet).unwrap();
+        let report =
+            uninstall(&layout, &claude, None, Bridge::MustGo, Notes::Keep, &quiet).unwrap();
 
         assert!(report.unrecognised);
         assert_eq!(report.removed, Vec::<PathBuf>::new());
@@ -573,7 +605,8 @@ mod tests {
         write(&claude.join("CLAUDE.md"), briefing);
         let layout = Layout::resolve(Some(&root)).unwrap();
 
-        let report = uninstall(&layout, &claude, None, Notes::Keep, &quiet).unwrap();
+        let report =
+            uninstall(&layout, &claude, None, Bridge::MustGo, Notes::Keep, &quiet).unwrap();
 
         assert!(report.unrecognised);
         assert!(!report.bridge.changed(), "{:?}", report.bridge);
@@ -595,7 +628,15 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Keep, &log).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &log,
+        )
+        .unwrap();
 
         assert!(report.root_removed, "left {:?}", report.left);
         assert!(fs::symlink_metadata(&root).is_err(), "the link is gone");
@@ -621,7 +662,15 @@ mod tests {
         write(&root.join("bin").join("other-tool"), b"mine\n");
         write(&root.join("confidential").join("other.key"), b"mine\n");
 
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Keep, &quiet).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &quiet,
+        )
+        .unwrap();
 
         assert!(!report.root_removed);
         assert_eq!(report.left, vec!["bin", "confidential", "notes.md"]);
@@ -672,7 +721,15 @@ mod tests {
             write(&root.join("bin").join(name), b"\n");
         }
 
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Keep, &quiet).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &quiet,
+        )
+        .unwrap();
 
         assert!(report.root_removed, "left {:?}", report.left);
         assert!(!root.join(".lock").exists());
@@ -699,7 +756,15 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Keep, &log).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &log,
+        )
+        .unwrap();
 
         assert!(!report.root_removed);
         assert_eq!(report.left, vec!["outbox".to_string()]);
@@ -736,7 +801,15 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Remove, &log).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Remove,
+            &log,
+        )
+        .unwrap();
 
         assert!(report.root_removed, "left {:?}", report.left);
         assert_eq!(report.unsent, 2);
@@ -761,7 +834,15 @@ mod tests {
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let report = uninstall(&layout, &base.join("claude"), None, Notes::Keep, &log).unwrap();
+        let report = uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &log,
+        )
+        .unwrap();
 
         assert!(report.root_removed);
         assert_eq!(report.removed, vec![layout.store_path()]);
@@ -784,11 +865,11 @@ mod tests {
         let root = base.join("root");
         let claude = base.join("claude");
         let layout = installed(&root);
-        uninstall(&layout, &claude, None, Notes::Keep, &quiet).unwrap();
+        uninstall(&layout, &claude, None, Bridge::MustGo, Notes::Keep, &quiet).unwrap();
 
         let lines = RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
-        let second = uninstall(&layout, &claude, None, Notes::Keep, &log).unwrap();
+        let second = uninstall(&layout, &claude, None, Bridge::MustGo, Notes::Keep, &log).unwrap();
 
         assert!(!second.bridge.changed());
         assert_eq!(second.removed, Vec::<PathBuf>::new());
@@ -815,7 +896,15 @@ mod tests {
         fs::remove_dir_all(layout.content_dir()).unwrap();
         std::os::unix::fs::symlink(&vault, layout.content_dir()).unwrap();
 
-        uninstall(&layout, &base.join("claude"), None, Notes::Keep, &quiet).unwrap();
+        uninstall(
+            &layout,
+            &base.join("claude"),
+            None,
+            Bridge::MustGo,
+            Notes::Keep,
+            &quiet,
+        )
+        .unwrap();
 
         assert!(!root.exists());
         assert_eq!(fs::read_to_string(vault.join("note.md")).unwrap(), "mine\n");
@@ -881,6 +970,7 @@ mod tests {
             &layout,
             &base.join("claude"),
             Some(&agents),
+            Bridge::MustGo,
             Notes::Keep,
             &quiet,
         )
@@ -913,6 +1003,7 @@ mod tests {
             &layout,
             &base.join("claude"),
             Some(&agents),
+            Bridge::MustGo,
             Notes::Keep,
             &quiet,
         )

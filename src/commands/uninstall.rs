@@ -47,6 +47,7 @@ pub(crate) fn uninstall(args: &Args, log: &dyn Fn(&str)) -> Result<(), CommandEr
         &layout,
         &claude,
         agents.as_ref(),
+        uninstall::Bridge::MustGo,
         uninstall::Notes::Keep,
         log,
     )?;
