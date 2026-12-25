@@ -494,16 +494,17 @@ pub(super) fn named<T: Serialize>(value: Option<&T>) -> String {
 mod tests {
     use super::*;
     use crate::admin::fixtures::{
-        GABRIELE, client, healthy, logged, removal_found, removal_of_gabriele, with, with_notes,
+        OPERATOR_ONE, client, healthy, logged, removal_found, removal_of_operator_one, with,
+        with_notes,
     };
     use serde_json::json;
 
-    /// The fleet row of one client of gabriele: the version that it named at
+    /// The fleet row of one client of operator-one: the version that it named at
     /// its last sync, and the notes of it that the server holds.
     fn seen(version: Option<&str>, notes: u64) -> Client {
         let mut row = client(
-            GABRIELE,
-            Some("gabriele"),
+            OPERATOR_ONE,
+            Some("operator-one"),
             false,
             Some("2026-10-05T10:00:03+02:00"),
         );
@@ -560,7 +561,7 @@ mod tests {
         // The order waits: the client did not ask for content since.
         let waits = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", None, None),
+            removal_of_operator_one("keep", None, None),
             Vec::new(),
         );
         assert!(waits.contains("A removal order waits"), "{waits}");
@@ -570,7 +571,7 @@ mod tests {
         let served = Some("2026-10-06T12:05:00+02:00");
         let old = removal_found(
             "0.1.9",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             Vec::new(),
         );
         assert!(old.contains("reported no removal"), "{old}");
@@ -583,7 +584,7 @@ mod tests {
         refused["status"] = json!(410);
         let untrusted = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             vec![refused.clone()],
         );
         assert!(
@@ -605,7 +606,7 @@ mod tests {
         refused["cause"] = json!("other");
         let other = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             vec![refused],
         );
         assert!(other.contains("names another client"), "{other}");
@@ -613,7 +614,7 @@ mod tests {
         // No line of the run log says why.
         let silent = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             Vec::new(),
         );
         assert!(silent.contains("can be running now"), "{silent}");
@@ -631,7 +632,7 @@ mod tests {
             row["brainmaker_version"] = json!("0.1.10");
             row["platform"] = json!(platform);
             let client: Client = serde_json::from_value(row).unwrap();
-            let removal: Removal = serde_json::from_value(removal_of_gabriele(
+            let removal: Removal = serde_json::from_value(removal_of_operator_one(
                 "keep",
                 Some("2026-10-06T12:05:00+02:00"),
                 None,
@@ -691,7 +692,7 @@ mod tests {
 
         let gone = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "remove",
                 served,
                 Some(&report("removed", Some("removed"), Some(0))),
@@ -706,7 +707,7 @@ mod tests {
 
         let kept = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "keep",
                 served,
                 Some(&report("removed", Some("kept"), Some(2))),
@@ -721,7 +722,7 @@ mod tests {
 
         let taken = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "remove",
                 served,
                 Some(&report("removed", Some("removed"), Some(3))),
@@ -735,7 +736,7 @@ mod tests {
 
         let failed = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, Some(&report("failed", None, None))),
+            removal_of_operator_one("keep", served, Some(&report("failed", None, None))),
             Vec::new(),
         );
         assert!(failed.contains("stopped part-way"), "{failed}");
@@ -1044,7 +1045,7 @@ mod tests {
 
     #[test]
     fn the_diagnosis_names_what_the_registry_and_the_versions_show() {
-        let mut unregistered = client(GABRIELE, None, false, Some("2026-10-05T10:00:03+02:00"));
+        let mut unregistered = client(OPERATOR_ONE, None, false, Some("2026-10-05T10:00:03+02:00"));
         unregistered["notes_pushed_total"] = json!(3);
         let unregistered: Client = serde_json::from_value(unregistered).unwrap();
         let named = found(&unregistered, Some(healthy()), Vec::new());
@@ -1052,7 +1053,7 @@ mod tests {
         assert!(named[0].contains("names no operator"), "{named:?}");
 
         let retired: Client =
-            serde_json::from_value(client(GABRIELE, Some("gabriele"), true, None)).unwrap();
+            serde_json::from_value(client(OPERATOR_ONE, Some("operator-one"), true, None)).unwrap();
         let named = found(&retired, None, Vec::new());
         assert!(named[0].contains("retired"), "{named:?}");
         assert!(named[1].contains("never saw this client sync"), "{named:?}");

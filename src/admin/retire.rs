@@ -208,7 +208,7 @@ fn with_removal_hint(error: RemoteError) -> AdminError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admin::fixtures::{client, fleet_body, removal_of_gabriele};
+    use crate::admin::fixtures::{client, fleet_body, removal_of_operator_one};
     use crate::admin::pull_outbox::hex;
     use crate::testutil::{Route, Server, temp_dir};
     use serde_json::json;
@@ -232,7 +232,7 @@ mod tests {
     fn stored_removal(client_id: &str, outbox: &str) -> String {
         json!({
             "client_id": client_id,
-            "removal": removal_of_gabriele(outbox, None, None),
+            "removal": removal_of_operator_one(outbox, None, None),
         })
         .to_string()
     }
@@ -264,7 +264,7 @@ mod tests {
                 "/admin/clients/brainmaker-sync-b/removal",
                 json!({
                     "client_id": "brainmaker-sync-b",
-                    "removal": removal_of_gabriele("keep", None, None),
+                    "removal": removal_of_operator_one("keep", None, None),
                 })
                 .to_string(),
             ),

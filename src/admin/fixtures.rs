@@ -13,7 +13,7 @@ use super::findings::findings;
 use super::fleet::Client;
 use super::removal_view::Removal;
 
-pub(super) const GABRIELE: &str = "brainmaker-sync-gabriele";
+pub(super) const OPERATOR_ONE: &str = "brainmaker-sync-operator-one";
 
 pub(super) fn client(
     client_id: &str,
@@ -106,21 +106,21 @@ pub(super) fn with(
 }
 
 /// What the server holds about a removal: the order, and `report`.
-pub(super) fn removal_of_gabriele(
+pub(super) fn removal_of_operator_one(
     outbox: &str,
     served_at: Option<&str>,
     report: Option<&serde_json::Value>,
 ) -> serde_json::Value {
     json!({
         "ordered_at": "2026-10-06T12:00:00+02:00",
-        "ordered_by": "brainmaker-admin-matteo",
+        "ordered_by": "brainmaker-admin-one",
         "outbox": outbox,
         "served_at": served_at,
         "report": report,
     })
 }
 
-/// The removal finding for a retired client of gabriele that named
+/// The removal finding for a retired client of operator-one that named
 /// `version` at its last sync.
 pub(super) fn removal_found(
     version: &str,
@@ -128,8 +128,8 @@ pub(super) fn removal_found(
     events: Vec<serde_json::Value>,
 ) -> String {
     let mut row = client(
-        GABRIELE,
-        Some("gabriele"),
+        OPERATOR_ONE,
+        Some("operator-one"),
         true,
         Some("2026-10-06T12:05:00+02:00"),
     );

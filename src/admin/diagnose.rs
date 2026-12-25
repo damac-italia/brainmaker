@@ -280,7 +280,8 @@ mod tests {
     use super::super::diagnosis_lines::diagnosis_lines;
     use super::*;
     use crate::admin::fixtures::{
-        client, fleet_body, fleet_server, healthy, logged, removal_of_gabriele, with, with_notes,
+        client, fleet_body, fleet_server, healthy, logged, removal_of_operator_one, with,
+        with_notes,
     };
     use crate::selfupdate;
     use crate::testutil::{Route, Server, temp_dir};
@@ -290,7 +291,7 @@ mod tests {
 
     #[test]
     fn diagnose_reads_the_removal_of_a_retired_client() {
-        let removal = removal_of_gabriele(
+        let removal = removal_of_operator_one(
             "keep",
             Some("2026-10-06T12:05:00+02:00"),
             Some(&json!({
