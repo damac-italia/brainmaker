@@ -17,6 +17,8 @@ brainmaker - keep local content, notes, updates, and diagnostics in step with th
 
 `brainmaker [COMMAND] [OPTIONS]`
 
+`brainmaker status [--json [--endpoints]] [OPTIONS]`
+
 `brainmaker admin pull-outbox <DIR> [OPTIONS]`
 
 `brainmaker admin status [--json] [OPTIONS]`
@@ -50,7 +52,7 @@ The root holds the content, the sealed settings, the state file, the outbox, the
 | Command | Effect | Writes |
 |---|---|---|
 | `sync` | Update the content when the server has a newer version. The default when no command is given. When the content step updated the content or found it current, and the `SessionStart` hook of this root is in `~/.claude/settings.json`, link each new skill and remove each link into the content whose skill the content no longer ships. Then ask the server for the operator name, send the notes in the outbox, and send the diagnostic report when one is due. When the server answers with a removal order for this client, remove brainmaker from this machine instead. | `content/`, `state.json`, `~/.claude/skills`, `operator`, `outbox/`, `push.json`, `diagnostics.json` |
-| `status` | Print the installed hash, the latest hash, both software versions, the operator, and the notes in the outbox. It changes nothing. | nothing |
+| `status` | Print the installed hash, the latest hash, both software versions, the operator, and the notes in the outbox. With `--json`, print one JSON document. It changes nothing. | nothing |
 | `push` | Send the notes in the outbox now. | `outbox/`, `push.json` |
 | `admin pull-outbox <DIR>` | Write each note that waits on the server into `DIR`, and mark it as collected. | files in `DIR` |
 | `admin status` | Print the fleet: one line per operator, then one per client that no operator holds. | nothing |
@@ -186,6 +188,123 @@ A root that still holds other entries after step 5 stays, and the run names them
 | `reported` | The age of the last diagnostic report that the server stored, in the same form, or `<none>` |
 
 The last four rows read local files only. `status` changes nothing, including when the server cannot be reached; it reports that state and exits 0.
+
+### Status JSON
+
+`status --json` prints the same facts as one JSON document on one line of standard output, and every other line goes to standard error. `--quiet` does not hide the document. The command exits 0 whenever it prints the document, also when a check failed, so a script reads the fields and not the exit code. When the settings do not load, standard output stays empty, `error: <reason>` goes to standard error, and the exit code is 1.
+
+This section is the contract of the document. A time is a number of seconds since the Unix epoch. A value that does not exist is `null`, and a field is left out only where the table says so. The order of the fields is not part of the contract.
+
+| Field | Type | Value |
+|---|---|---|
+| `schema` | integer | `1`, the number of this contract |
+| `generated_at_unix` | integer | When `status` read the clock, before it asked the server |
+| `root` | string | The root directory |
+| `content_dir` | string | The content directory |
+| `store_path` | string | Path of `config.enc` |
+| `settings.source` | word | Where the settings of this run came from |
+| `settings.imported_from` | string | The provisioning file. Left out unless `settings.source` is `imported` |
+| `settings.import_file_removed` | boolean | Whether the import removed that file. Left out unless `settings.source` is `imported` |
+| `api_base` | string | The base URL in use. Left out without `--endpoints` |
+| `token_url` | string | The token endpoint in use, or `null` when no credential is set. Left out without `--endpoints` |
+| `auth.kind` | word | Whether a credential is set |
+| `key_class` | word | Which build key this binary carries |
+| `binding.kind` | word | What ties the sealed store to this machine |
+| `binding.weak` | boolean | `true` when a copy of `config.enc` opens on another machine |
+| `signing.software_keys` | integer | The number of trusted software keys |
+| `signing.content_keys` | integer | The number of trusted content keys |
+| `signing.removal_keys` | integer | The number of trusted removal keys |
+| `content.installed_hash` | string | The hash in `state.json`, or `null` when nothing is installed or the file is missing or damaged |
+| `content.installed_at_unix` | integer | When that release was installed, or `null` |
+| `content.sequence` | integer | The sequence of the installed release, or `null` when `state.json` holds none |
+| `content.present` | boolean | `true` when `content/` is a directory |
+| `content.latest_hash` | string | The hash of the release that the server offers, or `null` when it gives no usable release |
+| `content.latest_sequence` | integer | The sequence of that release, or `null` when it has none |
+| `content.state` | word | How the installed content compares with that release |
+| `content.state_reason` | string | Why the content check failed, or `null` when it did not. Left out without `--endpoints` |
+| `software.version` | string | This binary's version |
+| `software.platform` | string | This machine's manifest key, for example `darwin-arm64` |
+| `software.published_version` | string | The manifest version, or `null` when the manifest is not usable |
+| `software.update` | word | Whether a newer build exists |
+| `software.update_reason` | string | Why the software check failed, or `null` when it did not. Left out without `--endpoints` |
+| `outbox.operator_named` | boolean | `true` when the last `sync` wrote a name into `operator`. The document never holds the name |
+| `outbox.waiting` | integer | The notes that wait in `outbox/` |
+| `outbox.rejected` | integer | The notes in `outbox/rejected/` |
+| `outbox.last_push_at_unix` | integer | The last push that sent a note, or `null` |
+| `outbox.last_report_at_unix` | integer | The last diagnostic report that the server stored, or `null` |
+
+Each word field takes one word of a fixed list:
+
+| Field | Word | Meaning |
+|---|---|---|
+| `settings.source` | `imported` | This run imported a provisioning file |
+| | `sealed_store` | The sealed store held the settings |
+| | `environment` | The environment or `--url` supplied the settings, and no store was needed |
+| `auth.kind` | `absent` | No credential is set |
+| | `client_credentials` | The client-credentials grant is set |
+| `key_class` | `release` | The binary carries the release key |
+| | `development` | The binary carries the published development key |
+| `binding.kind` | `machine_identifier` | The store is bound to the identifier of this machine |
+| | `home_directory_path` | The store is bound to the path of the home directory, which is weak |
+| | `none` | The store is bound to nothing, which is weak |
+| `content.state` | `up_to_date` | The two hashes match, and `content/` is a directory |
+| | `stale` | The server offers a newer release, or the two hashes match and `content/` is missing. `content.present` tells which |
+| | `not_installed` | No hash is installed |
+| | `cannot_check` | The server gave no release that a trusted key signed. The cause can be the network, an HTTP status, or a failed signature |
+| | `not_newer` | The server offers another release whose sequence is missing or not higher than the installed one, so `sync` refuses it. The text row prints `stale` |
+| | `removal_ordered` | The server answered with a removal order that this client trusts, and the next `sync` removes brainmaker |
+| `software.update` | `none` | No newer build is published |
+| | `available` | A newer build exists for this platform |
+| | `not_built_for_platform` | A newer version exists, and the manifest has no build for this platform |
+| | `cannot_check` | The manifest cannot be read, or it fails its signature check |
+
+Four promises hold for every release:
+
+1. Within one `schema` number, no field is renamed or removed.
+2. A release can add a field, so a reader ignores a field that it does not know.
+3. A word keeps its meaning. A release can add a word, so a reader treats a word that it does not know as unknown.
+4. A change that breaks a promise gets a new `schema` number and a new value of the option, such as `--json=2`. Plain `--json` stays schema 1.
+
+The document holds no credential, no length of one, and no name of the operator. `--endpoints` adds the two URLs and the two reasons, because the text of a failed request names the URL. Leave the option out when the document goes to another person or system.
+
+A machine that is current prints this document, shown here with line breaks:
+
+```json
+{
+  "schema": 1,
+  "generated_at_unix": 1790683200,
+  "root": "/Users/you/.brainmaker",
+  "content_dir": "/Users/you/.brainmaker/content",
+  "store_path": "/Users/you/.brainmaker/confidential/config.enc",
+  "settings": {"source": "sealed_store"},
+  "auth": {"kind": "client_credentials"},
+  "key_class": "release",
+  "binding": {"kind": "machine_identifier", "weak": false},
+  "signing": {"software_keys": 1, "content_keys": 1, "removal_keys": 1},
+  "content": {
+    "installed_hash": "a1b2c3d4",
+    "installed_at_unix": 1790500000,
+    "sequence": 1790498500,
+    "present": true,
+    "latest_hash": "a1b2c3d4",
+    "latest_sequence": 1790498500,
+    "state": "up_to_date"
+  },
+  "software": {
+    "version": "0.1.6",
+    "platform": "darwin-arm64",
+    "published_version": "0.1.6",
+    "update": "none"
+  },
+  "outbox": {
+    "operator_named": true,
+    "waiting": 2,
+    "rejected": 1,
+    "last_push_at_unix": 1790510400,
+    "last_report_at_unix": 1790681400
+  }
+}
+```
 
 ### Outbox
 
@@ -513,7 +632,8 @@ With `--json`, the command prints the rows as a JSON array. Each row holds `clie
 | `--url` | `<URL>` | all but `uninstall`, which rejects it | Use `URL` as the API base. |
 | `--claude-dir` | `<PATH>` | `link`, `unlink`, `uninstall` | Write to `PATH` instead of `~/.claude`. The LaunchAgent is then left alone, unless `--agent-dir` is also given. |
 | `--agent-dir` | `<PATH>` | `link`, `unlink`, `uninstall` | Write the LaunchAgent to `PATH` instead of `~/Library/LaunchAgents`, and do not load it. |
-| `--json` | none | `admin status`, `admin syncs`, `admin diagnose` | Print JSON on standard output. Every other line goes to standard error. |
+| `--json` | none | `status`, `admin status`, `admin syncs`, `admin diagnose` | Print JSON on standard output. Every other line goes to standard error. |
+| `--endpoints` | none | `status`, together with `--json` | Add the two URLs in use and the reasons of a failed check to the document. |
 | `--limit` | `<N>` | `admin syncs`, `admin diagnose` | With `admin syncs`, print at most `N` rows, from 1 to 1000. Default: 50. With `admin diagnose`, print at most `N` lines of the run log of each client; the findings still read up to 1000 lines from the server. Default: 20. |
 | `--client` | `<CLIENT-ID>` | `admin syncs`, `admin diagnose`, `admin retire` | Name one client instead of an operator. |
 | `--remove-outbox` | none | `admin retire` | The removal order also removes the outbox on that machine, with every note in it, sent or not. |
@@ -522,7 +642,7 @@ With `--json`, the command prints the rows as a JSON array. Each row holds `clie
 | `-h`, `--help` | none | any | Print the help text and exit 0. After `admin`, print the admin help text and exit 0. |
 | `-V`, `--version` | none | any | Print `brainmaker <version>` and exit 0. |
 
-The parser enforces the "Applies to" column. An option given with another command exits 1 with `<flag> has no effect with <command>; run brainmaker --help`.
+The parser enforces the "Applies to" column. An option given with another command exits 1 with `<flag> has no effect with <command>; run brainmaker --help`. `status --endpoints` without `--json` exits 1 with `--endpoints needs --json`.
 
 `--config`, `--dir`, `--url`, `--claude-dir`, `--agent-dir`, `--limit`, `--client`, and `--key` take a value, and each one fails:
 
@@ -659,7 +779,7 @@ The diagnostic report never changes an exit code, and a report that fails prints
 
 `uninstall` exits 0 and removes nothing when the answer to its question is not `y` or `yes`. It exits 1 when standard input is not a terminal and `--yes` is absent, and when it rejects `--config`, `--keep-config`, or `--url`. A removal that fails part-way exits 1 with part of the install already gone; run the command again to finish.
 
-`link` and `unlink` exit 1 when `settings.json` or `CLAUDE.md` exists but cannot be read as text, when `CLAUDE.md` holds a marker pair that is not one start marker followed by one end marker, when `link` cannot learn the role of the credential from the issuer, and when `link` is given a path of the program or root that holds a control character. A `status` that cannot reach the server prints `<unknown>` and `cannot check` and exits 0. `status`, `session-context`, `-h`, `--help`, `-V`, and `--version` exit 0 on success; every command that loads settings exits 1 when no usable settings exist.
+`link` and `unlink` exit 1 when `settings.json` or `CLAUDE.md` exists but cannot be read as text, when `CLAUDE.md` holds a marker pair that is not one start marker followed by one end marker, when `link` cannot learn the role of the credential from the issuer, and when `link` is given a path of the program or root that holds a control character. A `status` that cannot reach the server prints `<unknown>` and `cannot check` and exits 0, and with `--json` it prints `null` and `cannot_check` and exits 0. `status`, `session-context`, `-h`, `--help`, `-V`, and `--version` exit 0 on success; every command that loads settings exits 1 when no usable settings exist.
 
 ## EXAMPLES
 
@@ -673,6 +793,12 @@ Read the current state without changing anything:
 
 ```sh
 brainmaker status
+```
+
+Read whether the content is current, for a script:
+
+```sh
+brainmaker status --json | jq -r .content.state
 ```
 
 Send the notes in the outbox now:

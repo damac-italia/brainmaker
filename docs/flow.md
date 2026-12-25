@@ -12,11 +12,13 @@ Ten runtime paths matter: loading the settings, getting an access token, the `sy
 push of the outbox, the diagnostic report, the `self-update` command, `link` with its hourly agent,
 the `uninstall` command, the removal order, and the admin commands. `status` reuses
 the first two paths and then reads both remote endpoints without writing anything. Because it
-writes nothing, an endpoint it cannot reach becomes a value it prints rather than a reason to exit:
-`commands::status::print_latest_content` prints `latest    <unknown>` and
-`state     cannot check: <reason>`. A removal order is a value too:
-`commands::status::print_latest_content` prints that the order waits, and `status` removes
-nothing.
+writes nothing, an endpoint it cannot reach becomes a value it prints rather than a reason to exit.
+`commands::status::collect` reads the clock once, and then every fact, into one `Snapshot`. Only
+then does `status` print it, through `commands::status::print_text` as rows or, with `--json`, as the
+one line that `commands::status::document::Document` holds. For an endpoint that it cannot reach,
+the rows are `latest    <unknown>` and `state     cannot check: <reason>`, and the document holds
+`null` and `cannot_check`. A removal order is a value too: both forms say that the order waits, and
+`status` removes nothing.
 
 ## Settings load
 

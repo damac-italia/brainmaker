@@ -218,6 +218,12 @@ fn check_order(installed: Option<u64>, offered: Option<u64>) -> Result<(), SyncE
     }
 }
 
+/// True for a release with another hash that `sync` refuses, because it is not
+/// newer than the installed one. `status` reports the same fact.
+pub fn is_not_newer(installed: Option<u64>, offered: Option<u64>) -> bool {
+    check_order(installed, offered).is_err()
+}
+
 /// Downloads one release and replaces `content/` with it.
 ///
 /// The state file then records `sequence`, which the caller has chosen.

@@ -309,6 +309,7 @@ fn a_wrong_argument_prints_what_it_printed_before() {
             run(&["admin", "syncs", "x", "--limit", "0"]),
         ),
         ("option without effect", run(&["status", "--force"])),
+        ("endpoints without json", run(&["status", "--endpoints"])),
         ("settings with uninstall", run(&["uninstall", "--url", "a"])),
         ("admin alone", run(&["admin"])),
         ("admin with a wrong word", run(&["admin", "frobnicate"])),

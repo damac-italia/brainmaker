@@ -168,6 +168,13 @@ identifier because HTTP Basic separates the pair with a colon.
 
 No command prints the local client identifier, client secret, or access token.
 `status` reports credentials as `absent`, or as their scopes and byte lengths.
+`status --json` holds less than those lines, because a document travels further
+than a terminal: it says only whether a credential is set, and never its
+length. It never holds the name of the operator, only whether one is known. The
+base URL and the token URL, and the text of a failed check, which names the URL,
+enter the document only with `--endpoints`. The tests
+`the_json_names_no_endpoint_unless_asked` and `the_json_names_no_operator` check
+these rules.
 The admin commands print the client IDs returned by the server so the
 administrator can distinguish a user's machines and pass `--client` to
 `admin syncs`, `admin diagnose`, or `admin retire`; a client ID alone

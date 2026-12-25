@@ -128,10 +128,7 @@ fn run(args: &Args) -> Result<(), CommandError> {
     let config = Config::load(&options, &log)?;
 
     match args.command {
-        Command::Status => {
-            status(&config);
-            Ok(())
-        }
+        Command::Status => status(&config, args),
         Command::Link => {
             let claude = match args.claude_dir.clone() {
                 Some(path) => path,
