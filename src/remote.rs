@@ -13,7 +13,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
+use ureq::RequestBuilder;
 use ureq::config::RedirectAuthHeaders;
+use ureq::typestate::WithBody;
 
 use crate::auth;
 use crate::config::{Config, MAX_ARCHIVE_BYTES, validate_hash};
@@ -29,7 +31,8 @@ pub const TEXT_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(5);
 const USER_AGENT: &str = concat!("brainmaker/", env!("CARGO_PKG_VERSION"));
 
-/// How many redirects one request follows before it fails.
+/// How many redirects one request follows before it fails, unless it goes
+/// through [`without_redirects`].
 const MAX_REDIRECTS: u32 = 10;
 
 /// Largest error body this client reads before it gives up on a message.
@@ -249,7 +252,7 @@ fn send_admin(
     } else {
         (agent.post(url), "post to")
     };
-    let mut request = request
+    let mut request = without_redirects(request)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json");
     if let Some(token) = auth::bearer(config, auth::SCOPE_OUTBOX_READ)? {
@@ -418,8 +421,7 @@ pub fn post_note(
 ) -> Result<Answer, RemoteError> {
     let url = config.outbox_url(name);
     let agent = build_agent(TEXT_TIMEOUT);
-    let mut request = agent
-        .post(&url)
+    let mut request = without_redirects(agent.post(&url))
         .header("Content-Type", "text/markdown; charset=utf-8")
         .header("Accept", "application/json");
     if let Some(token) = token {
@@ -430,8 +432,8 @@ pub fn post_note(
         .map_err(describe)
         .request("send the note to", &url)?;
     let status = response.status().as_u16();
-    // A body that cannot be read leaves the status, which decides what
-    // happens to the note.
+    // A body that cannot be read reads as empty. The status still counts, but
+    // an empty body never proves that the server holds the note.
     let body = response
         .body_mut()
         .with_config()
@@ -495,8 +497,7 @@ pub fn post_removal_report(
 /// Posts one report as JSON to `url`, inside [`REPORT_TIMEOUT`].
 fn post_report(url: &str, report: &str, token: Option<&str>) -> Result<Answer, RemoteError> {
     let agent = build_agent(REPORT_TIMEOUT);
-    let mut request = agent
-        .post(url)
+    let mut request = without_redirects(agent.post(url))
         .header("Content-Type", "application/json")
         .header("Accept", "application/json");
     if let Some(token) = token {
@@ -557,6 +558,15 @@ pub fn build_agent(total_timeout: Duration) -> ureq::Agent {
         .max_redirects(MAX_REDIRECTS)
         .build();
     ureq::Agent::new_with_config(config)
+}
+
+/// Makes a request that carries a body follow no redirect, so its caller gets
+/// the 3xx answer itself.
+///
+/// On a 301, 302, or 303, ureq sends a `GET` without the body. The answer to
+/// that `GET` says nothing about whether the server took the body.
+fn without_redirects(request: RequestBuilder<WithBody>) -> RequestBuilder<WithBody> {
+    request.config().max_redirects(0).build()
 }
 
 /// Fails when the response carries a status outside 2xx.
@@ -1128,6 +1138,38 @@ mod tests {
         ]
         .map(|(path, authorization)| (path.to_string(), authorization.to_string()));
         assert_eq!(sent, expected);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_redirect_of_a_report_or_an_admin_request_is_not_followed() {
+        let moved = |route: Route| route.status(302).header("Location", "/maintenance");
+        let server = Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"r"}"#),
+            moved(Route::post("/admin", "")),
+            moved(Route::put("/admin", "")),
+            moved(Route::post("/report", "")),
+            Route::get("/maintenance", "{}"),
+        ]);
+        let dir = temp_dir("remote-redirect-body");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+        let admin = format!("{}/admin", server.base());
+
+        let posted = post_admin(&config, &admin, "{}", 100);
+        let put = put_admin(&config, &admin, "{}", 100);
+        let report = post_report(&format!("{}/report", server.base()), "{}", None).unwrap();
+
+        assert!(posted.is_err(), "got {posted:?}");
+        assert!(put.is_err(), "got {put:?}");
+        assert_eq!(report.status, 302);
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|(_, path, _)| path != "/maintenance"),
+            "no redirect is followed"
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
