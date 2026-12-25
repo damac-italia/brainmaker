@@ -2,13 +2,13 @@
 
 //! The `uninstall` command: removes brainmaker from this machine.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 use crate::cli::{Args, Flag};
 use crate::config::Layout;
 use crate::link;
 
-use super::{CommandError, agents};
+use super::{CommandError, agents, output};
 
 /// Removes brainmaker from this machine, once the user says yes.
 ///
@@ -30,9 +30,7 @@ pub(crate) fn uninstall(args: &Args, log: &dyn Fn(&str)) -> Result<(), CommandEr
             return Err(CommandError::UninstallNeedsYes);
         }
         let question = uninstall::question(layout.root(), &claude, agents.as_ref());
-        let mut stdout = std::io::stdout().lock();
-        write!(stdout, "{question}").map_err(CommandError::Question)?;
-        stdout.flush().map_err(CommandError::Question)?;
+        output::question(&question).map_err(CommandError::Question)?;
         let mut answer = String::new();
         stdin.read_line(&mut answer).map_err(CommandError::Answer)?;
         if !uninstall::is_yes(&answer) {

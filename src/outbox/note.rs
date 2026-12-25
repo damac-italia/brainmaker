@@ -144,6 +144,12 @@ fn parse_frontmatter(text: &str) -> Result<Note, Broken> {
             closed = true;
             break;
         }
+        if hides_a_line(line) {
+            return Err(shape(format!(
+                "line {} of the frontmatter holds a line break that is not LF or CRLF",
+                index + 2
+            )));
+        }
         match classify(line) {
             Line::Ignored => {}
             Line::Other => {
@@ -252,6 +258,14 @@ fn read_value(key: &str, rest: &str) -> Result<String, String> {
     Ok(rest[..end].trim().to_string())
 }
 
+/// True when `line` holds a character that a YAML reader can take for a line break
+/// and that the rules of a note do not: a lone carriage return, a next line, a
+/// line separator, or a paragraph separator. A second `review_flags` key could
+/// follow it, and the last key wins in many readers.
+pub fn hides_a_line(line: &str) -> bool {
+    line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +366,26 @@ mod tests {
         assert!(check_note(b"---\nkind: fact\ndomain: d\n---\na\0b").is_err());
         assert!(check_note(b"# Title\n---\nkind: fact\ndomain: d\n---\n").is_err());
         check_note(b"---\nkind: fact\ndomain: d\n---").unwrap();
+    }
+
+    #[test]
+    fn a_line_break_that_only_yaml_sees_breaks_the_frontmatter_rule() {
+        for hidden in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let body = format!("---\nkind: fact\ndomain: d\nx: a{hidden}b\n---\n");
+            let broken = check_note(body.as_bytes()).unwrap_err();
+            assert_eq!(broken.rule, Rule::Frontmatter, "{hidden:?}");
+            assert!(
+                broken
+                    .reason
+                    .contains("line 4 of the frontmatter holds a line break"),
+                "{hidden:?}: {}",
+                broken.reason
+            );
+        }
+        let crlf = "---\r\nkind: fact\r\ndomain: d\r\n---\r\n";
+        assert!(check_note(crlf.as_bytes()).is_ok());
+        let body = "---\nkind: fact\ndomain: d\n---\none\u{2028}two\n";
+        assert!(check_note(body.as_bytes()).is_ok());
     }
 
     #[test]

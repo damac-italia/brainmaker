@@ -738,9 +738,14 @@ Steps:
 6. `admin::retire` parses the answer as the removal of that client, with the
    checks that `admin diagnose` applies, and fails when it holds no order. The run stops at the
    first client that the server refuses. The orders before it are stored, and the next run finds
-   them in step 2. After storing every target, if `--remove-outbox` was given and any
-   already-ordered client keeps its outbox, `commands::admin::admin_retire` returns
-   `CommandError::OutboxStays` and exits 1.
+   them in step 2. After storing every target, `commands::admin::admin_retire` logs the lines
+   of `RetirePlan::closing_lines`: one for each target whose last sync named a version older
+   than `0.1.10` (`FIRST_VERSION_WITH_REMOVAL`), saying that it keeps its content until it
+   updates and obeys at the first sync after that; then `Each client removes brainmaker at its
+   next sync. Read where each removal stands with admin diagnose.` when at least one target is
+   not too old, or `Read where each removal stands with admin diagnose.` alone when every
+   target is too old. If `--remove-outbox` was given and any already-ordered client keeps its
+   outbox, `commands::admin::admin_retire` returns `CommandError::OutboxStays` and exits 1.
 
 ### The client obeys
 
@@ -852,9 +857,9 @@ sequenceDiagram
     participant dir as DIR
     commands->>admin: pull_outbox(config, DIR, log)
     admin->>admin: DIR is a directory, take .admin.lock
-    loop until a page is empty, repeats only acked notes, brings nothing to disk, or 1000 notes
+    loop until a page is empty, repeats only acked notes, brings nothing to disk with no larger page to try, or 1000 notes
         admin->>auth: bearer(config, outbox:read)
-        admin->>API: GET {base}/{admin outbox route}?limit=100
+        admin->>API: GET {base}/{admin outbox route}?limit=N (100 first, up to 200 or half when too large)
         loop each note not already acked in this run
             admin->>admin: check again, compare the SHA-256, stamp author and review_flags
             admin->>dir: temporary file, then hard link to <date>-<operator>-<name>
@@ -872,8 +877,10 @@ Steps of `admin pull-outbox`:
    so a wrong working directory writes nothing.
 3. `admin::pull_outbox` takes `.admin.lock` without waiting, and then removes the temporary
    files that a stopped run left in the directory.
-4. `admin::pull_outbox` reads one page of 100 notes. `impl From<RemoteError> for AdminError`
-   in `src/admin.rs` turns a refused scope into `AdminError::NoReadScope`.
+4. `admin::pull_outbox` reads one page: it starts at 100 notes, asks for 100 plus the
+   notes that failed and still wait up to 200, and halves the size when the body is past
+   8 MiB, keeping the smaller size for the rest of the run. `impl From<RemoteError> for
+   AdminError` in `src/admin.rs` turns a refused scope into `AdminError::NoReadScope`.
 5. `admin::pull_outbox::place` checks the operator, the client ID, the name, `received_at`,
    the kind, the domain, the flags, and the size again, and compares the SHA-256 of
    the text with the one the server stored.
@@ -885,10 +892,14 @@ Steps of `admin pull-outbox`:
 8. `admin::pull_outbox` flushes `DIR` on Unix so the new file names reach the disk before
    any acknowledgement, then acknowledges the notes of the page that are on disk. It skips
    notes already acknowledged in this run and stops the loop on an empty page, on a page
-   that brings no note to disk, after 1000 notes (logging that more can wait), or with
-   `AdminError::OfferedAgain` when a non-empty page holds only notes this run already
-   acknowledged.
-9. A note that could not be written stays unacknowledged, and the command exits 1.
+   that brings no note to disk when the page was not full or could not grow, after 1000
+   notes (logging that more can wait), or with `AdminError::OfferedAgain` when a non-empty
+   page holds only notes this run already acknowledged. When a full page brings no note to
+   disk and a larger page is possible, it asks once with the larger page and stops if that
+   brings no note to disk.
+9. A note that could not be written stays unacknowledged, and the command exits 1. When 200
+   or more notes at the head of the list all fail, or when a full page of the smaller size
+   brings no note to disk, `admin::pull_outbox` logs that they hide the notes behind them.
 
 `admin status` reads the fleet view through `admin::fleet`, which parses the JSON
 shape and then checks its values through `admin::fleet::check_fleet`, and builds the
@@ -918,9 +929,10 @@ Steps of `admin diagnose`:
    about its removal, through `admin::removal_view::removal_of`. A `404` there reads as no
    order: a server older than this route answers `404` too.
 6. `admin::findings::findings`
-   computes each cause from the report and all returned run log lines: a client too old for push,
-   a missing hook, notes that broke a rule, notes that wait, entries in the outbox that are not
-   notes, and an outbox that never held a note. For a client with a removal order,
+   computes each cause from the report and all returned run log lines: a client that stopped
+   syncing, a client too old for push, a missing hook or one whose state could not be read,
+   notes that broke a rule, notes that wait, entries in the outbox that are not notes, and an
+   outbox that never held a note. For a client with a removal order,
    `admin::findings::removal_finding` says where the removal stands, and it is the one finding
    after the retirement. `admin::diagnose` then truncates `events` to the caller's `--limit` for
    output.

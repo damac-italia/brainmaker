@@ -37,3 +37,13 @@ pub(crate) fn document(text: &str) -> io::Result<()> {
         other => other,
     }
 }
+
+/// Writes a question to standard output, with no line end, and flushes it.
+///
+/// Nobody can answer a question that they cannot read, so every failed write is
+/// an error, a closed pipe too.
+pub(crate) fn question(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
+}

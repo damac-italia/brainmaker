@@ -3,7 +3,7 @@
 //! The `admin` commands: the notes, the fleet state, the syncs, the
 //! diagnoses, and the removal orders.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 use crate::admin;
 use crate::cli::{self, Args, Flag};
@@ -168,9 +168,7 @@ pub(crate) fn admin_retire(
             return Err(CommandError::RetireNeedsYes);
         }
         let question = admin::retire_question(&plan, outbox);
-        let mut stdout = std::io::stdout().lock();
-        write!(stdout, "{question}").map_err(CommandError::Question)?;
-        stdout.flush().map_err(CommandError::Question)?;
+        output::question(&question).map_err(CommandError::Question)?;
         let mut answer = String::new();
         stdin.read_line(&mut answer).map_err(CommandError::Answer)?;
         if !uninstall::is_yes(&answer) {
@@ -180,9 +178,9 @@ pub(crate) fn admin_retire(
     }
 
     admin::retire(config, &signer, &plan.targets, outbox, log)?;
-    log(
-        "Each client removes brainmaker at its next sync. Read where each removal stands with admin diagnose.",
-    );
+    for line in plan.closing_lines() {
+        log(&line);
+    }
     log(
         "Revoke a client at the issuer only after it reported the removal: a client that the issuer refuses never receives the order.",
     );

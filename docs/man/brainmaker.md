@@ -200,7 +200,7 @@ The operator's Claude writes one note per session into `<root>/outbox/`, as `YYY
 | The file is 1 byte to 64 KiB, valid UTF-8, with no NUL and no byte-order mark | Moves to `rejected/` |
 | The frontmatter passes the rules below | Moves to `rejected/` |
 
-The frontmatter starts with `---` and a line end, LF or CRLF, and ends at the next line that is exactly `---`. A key line is `key: value` at column 0; indented lines, list items, blank lines, and `#` comments carry nothing; any other line fails. A value is trimmed; a quoted value ends at its closing quote, and an unquoted value ends before ` #`. `kind` is required and is `fact`, `decision`, `anomaly`, or `question`. `domain` is required and matches `^[a-z0-9][a-z0-9-]{0,31}$`. No top-level key appears twice, `author` and `review_flags` included. The server applies the same rules. The name on the note comes from the server, from the credential that sent it, and never from the note: an `author` line is kept only as a claim.
+The frontmatter starts with `---` and a line end, LF or CRLF, and ends at the next line that is exactly `---`. A key line is `key: value` at column 0; indented lines, list items, blank lines, and `#` comments carry nothing; any other line fails. A line of the frontmatter may not hold a line break other than LF or CRLF, such as a lone carriage return, a next-line character, a line separator, or a paragraph separator, because a YAML reader could find a second key behind it. A value is trimmed; a quoted value ends at its closing quote, and an unquoted value ends before ` #`. `kind` is required and is `fact`, `decision`, `anomaly`, or `question`. `domain` is required and matches `^[a-z0-9][a-z0-9-]{0,31}$`. No top-level key appears twice, `author` and `review_flags` included. The server applies the same rules, but it can still hold a note from a client older than the line-break rule. The name on the note comes from the server, from the credential that sent it, and never from the note: an `author` line is kept only as a claim.
 
 A file that moves to `rejected/` gets `<name>.reason.txt` beside it, with the rule it broke or the reason the server gave. A name that is taken in `rejected/`, or under `sent/`, gets `-2`, `-3`, and so on before `.md`.
 
@@ -346,8 +346,8 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 2. It reads the removal key: `--key <PATH>`, or `removal-signing.key` under the root, which is `~/.brainmaker/removal-signing.key`. The file holds a PKCS#8 Ed25519 key as hexadecimal, as `brainmaker-sign keygen` writes it. No command writes or removes that file, and `uninstall` leaves it with the root.
 3. It signs a probe with the key, and checks it against `REMOVAL_KEYS`. A key that this build does not trust stops the run, and the error names the public key: no client of this build would obey an order from it.
 4. It prints each client with its last sync, its version, and its platform, says what goes, and asks `Retire N client(s)? [y/N]`. Only `y` or `yes` goes on. With no terminal on standard input, the command fails, unless `--yes` is given. The question prints past `--quiet`.
-5. For each client, it signs an order with the time now, and sends it to `PUT {base}/{admin clients route}/<client_id>/removal` with its `outbox:read` token. It prints `Stored the removal order for <client ID>. The server retired the client, and gives it no content.`
-6. It prints how to read where each removal stands, and when to revoke the client.
+5. For each client, it signs an order with the time now, and sends it to `PUT {base}/{admin clients route}/<client_id>/removal` with its `outbox:read` token. It prints `Stored the removal order for <client ID>. The server retired the client, and gives it no content.` After the orders are stored, for each client whose last sync named a version older than 0.1.10 it prints `<client ID> runs brainmaker <version>, and removal orders came with 0.1.10. It keeps its content until it updates, and obeys at the first sync after that.`
+6. It prints `Each client removes brainmaker at its next sync. Read where each removal stands with admin diagnose.` when at least one target is not too old, or `Read where each removal stands with admin diagnose.` alone when every target is too old. It then says when to revoke the client.
 
 `--remove-outbox` writes `"outbox":"remove"` into each order. Without it the order says `keep`.
 
@@ -394,18 +394,20 @@ The command names these causes:
 
 | Finding | When |
 |---|---|
+| The client stopped syncing | The client is not retired, and the last sync is more than 7 days before `generated_at` of the fleet view. The finding says when it last synced, how many days before the server's answer, and that the machine can be off, its hook or its hourly agent can be gone, or the issuer can refuse its credential. Everything below is as old as that. It comes before the findings of the report. |
 | The client is too old to send notes | The server holds no report, and the last sync named a version older than 0.1.8, the first one with `push` |
-| The server holds no report | The server holds no report, and the last sync named another version, or none |
+| The server holds no report | The server holds no report, and the last sync named another version, or none. For a client that stopped syncing, the finding says that the server deletes a report 30 days after it came, unless its operator chose another time, so an old one can be gone, and to run `sync` on that machine to get a new one. |
 | The server never saw this client sync | The fleet view holds no last sync |
 | The report is older than the syncs | The last sync is more than a day after the last report. The state can then be old. |
 | The `SessionStart` hook is absent | `link.hook` is `absent`. `link` never ran, or `unlink` ran. The administrator's own install has no hook on purpose. The finding also says what to check for an operator who works in Cowork. |
+| brainmaker could not read the Claude settings | `link.hook` is `unknown`. The report does not say whether the `SessionStart` hook is there. |
 | Notes broke a rule | `outbox.rejected` is above 0. The finding names each rule that the run log holds, with its count. |
 | Notes wait | `outbox.waiting` is above 0. The finding names what the newest push line of the run log says. Because a failed token request and a failed upload both log `http`, HTTP statuses name the server or the issuer; `other` tells the administrator to run `brainmaker push` on that machine. |
 | Entries in the outbox are not notes | `outbox.ignored` is above 0. Something wrote a file with another ending than `.md`, or wrote into a folder. `push` never sends such an entry and never rejects it. |
 | No note was ever written | The hook is not absent, no note waits, none was rejected, none was sent, no entry is ignored, and the server holds none. The finding also says what to check for an operator who works in Cowork. |
 | The registry names no operator, or the client is retired | The fleet view says so. The server refuses the notes of such a client. |
 | A removal order waits | The server holds an order, and the client asked for no content since. A client that the issuer no longer accepts never receives the order. |
-| The client has the order and reported no removal | The server gave the order to the client. The finding names why: the last sync named a version older than 0.1.10, the first one with removal orders; or the run log holds a `410` line with the cause `signature`, so no removal key of that build signed the order; or with another cause, so the client refused the order for its shape or for its client ID. |
+| The client has the order and reported no removal | The server gave the order to the client. The finding names why: the last sync named a version older than 0.1.10, the first one with removal orders; or the run log holds a `410` line with the cause `signature`, so no removal key of that build signed the order. The order stays, and the client obeys it at the first sync after its brainmaker is a build that holds the key. On a Mac with the hourly agent that happens by itself after the next release; on any other machine someone must run `brainmaker self-update` there. When that is not possible, someone must run `brainmaker uninstall` there. With another cause, the client refused the order for its shape or for its client ID. |
 | The removal stopped part-way | The client reported `failed`. Files of brainmaker can remain. On a Mac, the hourly agent tries again while the program copy is there, so do not revoke the client before it reports the removal. On any other platform, nothing runs `sync` again once the hook is gone, so someone must run `brainmaker sync` or `brainmaker uninstall` on that machine. When the platform is absent, the finding names both cases. |
 | brainmaker removed itself | The client reported `removed`. The finding says when, whether the root directory stays, and how many notes that were never sent stayed or went. |
 | That machine runs an older version | The reported version is older than the version of this program |
@@ -425,23 +427,25 @@ With `--json`, the command prints an array with one object for each client. It h
 
 1. `DIR` must be a directory. Otherwise the command writes nothing and exits 1.
 2. The command takes `<root>/.admin.lock` without waiting, and removes every `.brainmaker-pull-*` file in `DIR`: the temporary file of a run that was stopped. It exits 1 when another admin command holds `.admin.lock`.
-3. It reads one page of 100 notes from `GET {base}/{admin outbox route}?limit=100`.
+3. It reads a page of notes from `GET {base}/{admin outbox route}?limit=<N>`. It asks for 100 notes at first, then 100 plus the number of notes that failed in this run and still wait, at most 200. When a page is larger than the 8 MiB cap, it asks again with half as many notes and keeps that smaller size for the rest of the run; a page size of 1 that is still too large fails the command.
 4. For each note it checks again the operator, the client ID, the note name, `received_at`, the kind, the domain, each flag, the size, and the SHA-256 of the text. A note that fails one stays on the server.
 5. It names the file `<YYYY-MM-DD>-<operator>-<name>`, where the date is the first 10 characters of `received_at`. The date is the day the server received the note in the server's time zone, and the name starts with the operator's own date, so the file name holds two dates.
 6. It sets `author: <operator>` and `review_flags: [<flags>]`, or `review_flags: []`, in the frontmatter. Both lines always go right after the opening `---`, where no line of the operator can hide them in a quoted value. Every other `author` and `review_flags` key goes, with the indented and list lines under it, and so do indented and list lines before the first key. The note's own line end is kept. A note whose frontmatter holds a line break other than LF or CRLF stays on the server, because a YAML reader could find a second key behind it.
 7. It writes a temporary file in `DIR`, flushes it, and hard-links it to the final name, so an existing file is never replaced. A name that holds the same bytes counts as written. A name that holds other bytes gets `-2`, `-3`, and so on before `.md`.
 8. On Unix, it flushes `DIR` so the new file names survive a power loss; a file system that does not support flushing a directory counts as done. It then posts the ids of the notes on disk to `POST {base}/{admin outbox route}/ack`, and reads the next page.
-9. It stops at a page with no note, at a page that brings no note to disk, or after 1000 notes (printing a line that more notes can wait). A page that holds only notes this run already marked as collected ends the run with exit code 1.
+9. When a full page brings no note to disk and a larger page is possible, it asks once with the larger page and stops if that brings nothing to disk. Otherwise it stops at a page with no note, at a page that brings no note to disk when the page was not full or could not grow, or after 1000 notes (printing a line that more notes can wait). A page that holds only notes this run already marked as collected ends the run with exit code 1. When 200 or more notes at the head of the list all fail, or when a full page of the smaller size brings no note to disk, it logs that they hide the notes behind them.
 
 `admin pull-outbox` exits 1 when a note could not be written. That note stays on the server, unacknowledged, for the next run. Because it marks each note as collected, a second admin who runs it takes notes away from the first.
 
 ### Admin status
 
-`admin status` prints the fleet: without `--json`, one line per operator, then one line per client that no operator holds. A value the server does not know prints as `-`.
+`admin status` prints the fleet: without `--json`, one line per operator, then one line per client that no operator holds. A value the server does not know prints as `-`. An operator whose clients are all retired prints `<operator>  retired  <n> client(s)  sent in 7 days <n>` in place of the row of dashes. A retired client that no operator holds prints `retired` after its client ID.
 
 ```text
 operator-one  last sync 2026-09-29T20:00:03+02:00  version 0.1.10  platform darwin-arm64  waiting 0  sent in 7 days 3
 unregistered  brainmaker-sync-old  last sync 2026-09-20T09:00:00+02:00  ip 198.51.100.4
+operator-two  retired  1 client(s)  sent in 7 days 0
+unregistered  brainmaker-sync-old-2  retired  last sync 2026-09-20T09:00:00+02:00  ip 198.51.100.5
 ```
 
 With `--json`, the command prints this shape. A key without a value is left out.
@@ -475,7 +479,7 @@ With `--json`, the command prints this shape. A key without a value is left out.
     }
   },
   "unregistered": [
-    { "client_id": "brainmaker-sync-old", "last_sync_at": "2026-09-20T09:00:00+02:00", "last_ip": "198.51.100.4" }
+    { "client_id": "brainmaker-sync-old", "retired": false, "last_sync_at": "2026-09-20T09:00:00+02:00", "last_ip": "198.51.100.4" }
   ]
 }
 ```
@@ -486,6 +490,9 @@ With `--json`, the command prints this shape. A key without a value is left out.
 | `client_id`, `platform`, `brainmaker_version`, `content_version`, `last_sync_at`, `outbox_pending` | The operator's most recently seen client that is not retired |
 | `last_push_at`, `notes_pushed_total`, `notes_pushed_7d` | All of the operator's clients |
 | `platform` | Brainmaker's platform key, such as `darwin-arm64` |
+| `retired` | Whether the server marks the client retired, for an operator's client or an unregistered one |
+
+`waiting` and `outbox_pending` are the counts that the client named at the start of its last sync, before that sync sent its notes, so a healthy machine can show notes that it sent a moment later.
 
 Every time passes through as the server sent it, in its report time zone with the offset. The command checks the shape of each time, and compares two times by the instant that each one names. With `--json`, the command prints JSON on standard output and every other line goes to standard error.
 

@@ -56,7 +56,7 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `admin::status` | The fleet view in the shape of the admin's brief: the state of each team and the lines that the status command prints. |
 | `admin::syncs` | Reads the sync log of one client or of an operator's clients, and builds one line for each sync. |
 | `commands::admin` | The `admin` commands: the notes, the fleet state, the syncs, the diagnoses, and the removal orders. |
-| `commands::output` | The one place that writes to standard output and standard error: a line that cannot be written is dropped, a document that cannot be written is an error, and a closed pipe is no error. |
+| `commands::output` | The one place that writes to standard output and standard error: a line that cannot be written is dropped, a document that cannot be written is an error, except on a closed pipe, and a question that cannot be written is always an error. |
 | `commands::push` | The `push` command: sends the notes in the outbox to the server now. |
 | `commands::self_update` | The `self-update` command: checks the software manifest and replaces this build. |
 | `commands::status` | The `status` command and the lines it prints about this machine. |
