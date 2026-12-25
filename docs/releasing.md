@@ -2,7 +2,7 @@
 title = "Building and releasing"
 kind = "guide"
 aliases = ["releasing", "release", "build", "signing", "keys", "contributing", "ci"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "guide.md", "man/brainmaker-sign.md", "server-api.md", "security.md", "adr/0019-forgejo-development-and-github-only-releases.md"]
 +++
 
@@ -43,7 +43,7 @@ The unit tests are in `#[cfg(test)]` modules beside the code that they cover.
 An integration test for a script is in `tests/`, as `tests/release_notes.rs`
 is. `AGENTS.md` holds the rules of the repository. The POSIX sh entry points
 in `tools/` are `check`, `test`, `fmt`, `check-docs`, `make-manifest`,
-`release-notes`, and `arch`.
+`check-store`, `release-notes`, `retry-release`, and `arch`.
 
 Build a release binary with:
 
@@ -238,9 +238,20 @@ jobs run in this order:
    (`windows-2022`). It holds no secret. This is the only place that compiles
    and tests the code for macOS and Windows.
 3. `build`: the five platform binaries, only after `preflight` and `test`
-   passed.
-4. `manifest`: the manifest, its signature, the check of the signature, and the
-   GitHub release, whose notes are the section from `CHANGELOG.md`.
+   passed. The `linux-x86_64` build must also open a configuration store that
+   the last published program sealed, which proves that the configuration key is
+   still the same.
+4. `manifest`: the manifest, which must hold exactly the five platforms, its
+   signature, the check of the signature, and the GitHub release, whose notes
+   are the section from `CHANGELOG.md`. Directly before the release, the tag
+   must still name the commit that the run built.
+
+Runs for the same ref wait for each other. GitHub keeps one waiting run per ref,
+and a newer one replaces it. When a tag moves, the run for the new
+commit starts after the old run has ended, and the old run publishes nothing
+once it finds that the tag names another commit. Delete the tag on GitHub to
+stop a release that has not reached its last step: the run then fails, and
+`gh release create --verify-tag` never makes the tag again.
 
 Every job uses the toolchain of `rust-toolchain.toml`. The `test` job keeps
 `BRAINMAKER_CONFIG_KEY` unset on purpose: the tests seal and open their own
@@ -267,6 +278,20 @@ The repository secrets the workflow needs are:
 |---|---|---|
 | Secret | `BRAINMAKER_CONFIG_KEY` | Seals each employee's stored settings. The workflow fails without it. |
 | Secret | `BRAINMAKER_SIGNING_KEY` | Signs the software manifest. A run for a `v*` tag fails without it. A run started by hand does not read it. |
+
+The workflow also reads one repository variable, which is not a secret:
+
+| Kind | Name | Purpose |
+|---|---|---|
+| Variable | `BRAINMAKER_CONFIG_KEY_CHANGED_IN` | Holds one version, such as `0.2.0`. The build of that version alone skips the check against the last release, so it accepts another `BRAINMAKER_CONFIG_KEY`. |
+
+Set the variable only when you change the key on purpose. A changed key makes
+every installed machine import a new provisioning file. The new program cannot
+open the store that the old one sealed, so every command that loads settings
+fails, `self-update` included, and the first import deleted the old file. The
+variable can stay after that release, because the next version differs. To test
+a new secret before you push a tag, start the workflow by hand: the rehearsal
+makes the same check.
 
 There is no Dependabot configuration and no advisory workflow. The maintainer
 checks advisories before a release.
@@ -319,26 +344,64 @@ of that file.
 Writes the unsigned software manifest for a directory of built binaries.
 
 ```bash
-tools/make-manifest <dist-dir> <version>
+tools/make-manifest <dist-dir> <version> [<platform-key>...]
 ```
 
 | Argument | Required |
 |---|---|
 | `<dist-dir>` | yes |
 | `<version>` | yes |
+| `<platform-key>...` | no |
 
 The command takes no URL, and the manifest it writes holds none. It reads every
 file named `brainmaker-<version>-<platform-key>[.exe]` in `<dist-dir>`,
 computes each SHA-256, and writes `<dist-dir>/manifest.json`. It prints a
-checksum line for each platform to standard error. It exits 2 on a wrong
-argument count, and exits 1 when the directory is absent, when the version
-fails the `[A-Za-z0-9.+-]{1,64}` check, when no matching file is present, or
-when the platform key cannot be read from a matching name. It also fails when
-neither `sha256sum` nor `shasum` is available.
+checksum line for each platform to standard error.
+
+With platform keys, the directory must hold exactly those platforms. The
+command names each missing and each unexpected platform on standard error,
+writes no manifest, and exits 1. The release workflow passes its five keys, so
+a new platform in the build matrix needs its key there too. Without keys, any
+set of at least one platform gives a manifest.
+
+It exits 2 with fewer than two arguments, and exits 1 when the directory is
+absent, when the version fails the `[A-Za-z0-9.+-]{1,64}` check, when no
+matching file is present, when the platform key cannot be read from a matching
+name, or when two files give the same platform, one with `.exe` and one
+without. It also fails when neither `sha256sum` nor `shasum` is available.
 
 Its output is unsigned, and `brainmaker` refuses an unsigned manifest. Sign it
 with `brainmaker-sign`; [Build a local manifest](#build-a-local-manifest)
 shows the commands.
+
+### tools/check-store
+
+Checks that a new program opens a configuration store that an old one sealed.
+The release workflow runs it with the last published program and the new one.
+
+```bash
+tools/check-store <old-program> <new-program>
+```
+
+| Argument | Required |
+|---|---|
+| `<old-program>` | yes |
+| `<new-program>` | yes |
+
+The old program imports a provisioning file into a temporary root, and the new
+program must then report `read from the sealed store` for the same root. Two
+builds with different values of `BRAINMAKER_CONFIG_KEY` fail this check, and so
+do two builds with different formats of the store. Both programs must run on
+the same machine, because the store is bound to it.
+
+The command runs copies of the two programs in a temporary directory, with an
+empty home directory and none of the caller's environment except `PATH`, so it
+reads and changes no settings of the machine. The provisioning file names a
+closed loopback port and holds no secret.
+
+It exits 2 on a wrong argument count. It exits 1 when a program cannot be
+copied, when the old program cannot import the file, and when the new program
+cannot open the store.
 
 ### tools/release-notes
 

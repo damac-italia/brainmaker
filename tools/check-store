@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Checks that a new brainmaker program opens a store that an old one sealed.
+#
+# Usage: tools/check-store <old-program> <new-program>
+#
+# The old program imports a provisioning file into a temporary root. The new
+# program must then read its settings from the store in that root. It cannot
+# when the two builds carry different values of BRAINMAKER_CONFIG_KEY.
+#
+# Both programs must run on this machine, because the store is bound to it. The
+# provisioning file names a closed loopback port, so no request leaves the
+# machine, and it holds no secret.
+set -eu
+
+fail() {
+    printf 'check-store: %s\n' "$1" >&2
+    exit 1
+}
+
+if [ "$#" -ne 2 ]; then
+    printf 'usage: %s <old-program> <new-program>\n' "$0" >&2
+    exit 2
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-store.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# brainmaker imports and then deletes a provisioning file that lies next to the
+# program or in the working directory. Run copies from an empty directory, so
+# that neither program finds a file of the person who runs this script.
+mkdir "$work/old" "$work/new" "$work/home"
+cp -- "$1" "$work/old/brainmaker"
+cp -- "$2" "$work/new/brainmaker"
+printf 'BRAINMAKER_API_BASE=http://127.0.0.1:1\n' >"$work/provisioning"
+cd -- "$work/home"
+
+# Runs one of the two programs without the environment of the caller, whose
+# BRAINMAKER_* and SWETSI_* variables would replace the settings of the store.
+run_status() {
+    program=$1
+    shift
+    env -i PATH="$PATH" HOME="$work/home" \
+        "$work/$program/brainmaker" status --dir "$work/root" "$@"
+}
+
+run_status old --quiet --config "$work/provisioning" >/dev/null ||
+    fail 'the old program cannot import a provisioning file'
+
+if ! output=$(run_status new) ||
+    ! printf '%s\n' "$output" | grep -Fqx 'settings  read from the sealed store'; then
+    fail 'the new program cannot open a store that the old one sealed. Is BRAINMAKER_CONFIG_KEY the key of the last release?'
+fi
+
+printf 'check-store: the new program opens a store that the old one sealed\n'
