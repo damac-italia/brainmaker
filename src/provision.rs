@@ -252,13 +252,19 @@ impl Settings {
     /// Renders the settings back to `KEY=VALUE` text for the sealed store.
     ///
     /// Every key survives, including one this version does not read, so a file
-    /// written for a later version round-trips through the sealed store.
+    /// written for a later version round-trips through the sealed store. A
+    /// value that [`parse`] would trim or unquote gets one pair of quotes, which
+    /// every version strips again.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for (key, value) in &self.values {
             out.push_str(key);
             out.push('=');
+            let reads_back = unquote(value.trim()) == value;
+            let quote = if reads_back { "" } else { "\"" };
+            out.push_str(quote);
             out.push_str(value);
+            out.push_str(quote);
             out.push('\n');
         }
         out
@@ -607,6 +613,20 @@ mod tests {
             parse("BRAINMAKER_API_BASE=https://api.example.test/v1\nSWETSI_CLIENT_SECRET=abc\n")
                 .unwrap();
         assert_eq!(parse(&settings.to_text()).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_quoted_or_padded_value_survives_the_round_trip() {
+        for value in ["'abc'", "\"abc\"", " abc ", "\"", "a\"b", "abc"] {
+            let settings = parse(&format!("SWETSI_FUTURE_SETTING=\"{value}\"\n")).unwrap();
+            assert_eq!(settings.get("SWETSI_FUTURE_SETTING"), Some(value));
+
+            let text = settings.to_text();
+            assert!(parse(&text).unwrap() == settings, "got {text}");
+            if value == "abc" {
+                assert_eq!(text, "SWETSI_FUTURE_SETTING=abc\n");
+            }
+        }
     }
 
     #[test]

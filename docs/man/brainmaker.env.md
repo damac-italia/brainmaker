@@ -3,7 +3,7 @@ title = "brainmaker.env(5)"
 kind = "man"
 section = 5
 aliases = ["brainmaker.env", "provisioning", "config-file", "routes", "credentials"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.md", "brainmaker-sign.md"]
 +++
 
@@ -29,7 +29,7 @@ An import logs one warning for each line whose key this version does not know. T
 
 ### Validation and import
 
-The file is validated before the sealed store is written. A file that fails leaves the previous store and the file itself untouched. Validation checks the URL rules of the base keys, the all-or-none credential set, the credential character rules, and the route rules. A file that passes is sealed into `~/.brainmaker/confidential/config.enc` and the original is removed, unless `--keep-config` is given. With `--keep-config` the run logs a warning that the file still holds the client secret, on every run; without it, a warning is logged if the file cannot be removed, and the run continues because the settings are already stored. A `status` run reports `imported from <path> (the file was removed)` or `imported from <path> (the file is still there)` after an import.
+The file is validated before the sealed store is written. A file that fails leaves the previous store and the file itself untouched. Validation checks the URL rules of the base keys, the all-or-none credential set, the credential character rules, and the route rules. A file that passes is sealed into `~/.brainmaker/confidential/config.enc`. The import then reads the store back, and removes the original only when the store opens and holds the same settings, unless `--keep-config` is given. When the store does not read back, the run fails and the file stays. Run `brainmaker` again and name the file with `--config`, because the working directory is no longer searched once `config.enc` exists. A provisioning file at the path of `config.enc` or `config.tmp` itself is refused before anything is written. With `--keep-config` the run logs a warning that the file still holds the client secret, on every run; without it, a warning is logged if the file cannot be removed, and the run continues because the settings are already stored. A `status` run reports `imported from <path> (the file was removed)` or `imported from <path> (the file is still there)` after an import.
 
 `brainmaker` searches for a provisioning file in this order and imports the first hit:
 
@@ -129,7 +129,7 @@ Each provisioning key can also be set in the environment. An environment variabl
 : The provisioning file was read, validated, sealed, and removed or kept as asked, and the command continued.
 
 `1`
-: The provisioning file could not be read, is larger than 64 KiB, has a malformed line or key, has no `KEY=VALUE` line, lacks a usable `BRAINMAKER_API_BASE`, fails the URL rule, has a half-configured credential, holds a refused legacy key, or fails a credential or route rule. The previous sealed store and the provisioning file stay untouched. An unreadable, damaged, or unopenable sealed store also exits 1.
+: The provisioning file could not be read, is larger than 64 KiB, has a malformed line or key, has no `KEY=VALUE` line, lacks a usable `BRAINMAKER_API_BASE`, fails the URL rule, has a half-configured credential, holds a refused legacy key, or fails a credential or route rule. The previous sealed store and the provisioning file stay untouched. An import whose new store does not read back also exits 1: the new store has then replaced the previous one, and the provisioning file stays. An unreadable, damaged, or unopenable sealed store also exits 1.
 
 ## EXAMPLES
 
