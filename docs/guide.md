@@ -2,7 +2,7 @@
 title = "Operator guide"
 kind = "guide"
 aliases = ["guide", "operator", "admin", "sync", "outbox", "uninstall", "retire", "link"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "releasing.md", "server-api.md", "man/brainmaker.md", "man/brainmaker.env.md", "flow.md", "security.md"]
 +++
 
@@ -72,19 +72,24 @@ still starts.
 ## First run and provisioning
 
 `brainmaker` needs a provisioning file before it can reach a server. Your
-administrator issues it. The build needs Rust 1.100 or later, which
-`Cargo.toml` declares as `rust-version`. The file `rust-toolchain.toml` pins
-the compiler to 1.100.1.
+administrator issues it.
+
+Start with the published program. Your administrator gives it to you, or you
+download the build of your platform from the GitHub release of this repository.
+The file is named `brainmaker-<version>-<platform>`, with `.exe` at the end on
+Windows, and [the release guide](releasing.md#release-targets) lists the
+platforms. Rename it to `brainmaker`, or to `brainmaker.exe` on Windows. On
+macOS and Linux, make it executable:
 
 ```bash
-cargo install --path .
+chmod +x brainmaker
 ```
 
-The binary lands in `~/.cargo/bin/brainmaker`. Put the issued
-`brainmaker.env` next to the binary, then run:
+Put the issued `brainmaker.env` next to the program, then run this in that
+directory:
 
 ```bash
-brainmaker sync
+./brainmaker sync
 ```
 
 The first run prints the import lines, then the content check:
@@ -100,6 +105,18 @@ plain file is gone. Later runs read the sealed copy and need no file. The sealed
 store is AES-256-GCM encrypted and bound to the machine. The base URL must use
 `https://`, except for `localhost` or a loopback address, which are accepted for
 a local test server.
+
+People who work on brainmaker can build it from a checkout with
+`cargo install --path .`, which puts the program at `~/.cargo/bin/brainmaker`.
+The build needs Rust 1.100 or later, which `Cargo.toml` declares as
+`rust-version`, and `rust-toolchain.toml` pins the compiler to 1.100.1. Such a
+build seals the settings with the public development key, and `brainmaker status`
+shows `development` in the row `key`. A published build cannot open that store,
+and a source build cannot open the store of a published build. `self-update`
+replaces a source build with a published one and does not compare the keys. So do
+not give an issued provisioning file to a source build, because the import
+deletes the file. If you must, use `--keep-config`, which keeps the file for the
+published build.
 
 `brainmaker` searches for the provisioning file in this order and imports the
 first hit:
@@ -437,9 +454,9 @@ symbolic link, the link goes and the directory it names stays.
 `--yes` skips the question. Without a terminal to ask on, `uninstall` refuses
 to run unless `--yes` is given. It loads no settings, so it also works where
 the sealed store no longer opens, and it refuses `--config`, `--keep-config`,
-and `--url`. `--claude-dir` writes to `PATH` instead of `~/.claude` and
-leaves the LaunchAgent alone; `--agent-dir <PATH>` writes the LaunchAgent to
-`PATH` and does not load it.
+and `--url`. `--claude-dir <PATH>` removes what `link` wrote from `PATH` instead
+of `~/.claude`, and leaves the LaunchAgent alone. `--agent-dir <PATH>` removes the
+LaunchAgent file from `PATH` and does not unload it.
 
 The program you ran stays, unless it is the copy under the root, and the run
 names its path. A copy from `cargo install` goes with

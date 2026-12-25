@@ -91,7 +91,9 @@ const SIGNATURE_LEN: usize = 64;
 ///
 /// Paste the printed key here, commit it, and release. To rotate a key, put the
 /// new key first and keep the old one until every client carries a binary that
-/// holds the new one. A manifest verifies when any key in this list accepts it.
+/// holds the new one. Until then the old key signs every release, the one that
+/// adds the new key included, because an installed client holds only the old key.
+/// A manifest verifies when any key in this list accepts it.
 ///
 /// An empty list means this build trusts no key and installs no update.
 // Kept one key per line: the release workflow checks for a key with a grep that

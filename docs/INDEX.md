@@ -14,7 +14,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 
 ## Guides
 
-- [User and administrator guide](guide.md) (`guide`, verified 2026-12-22):
+- [User and administrator guide](guide.md) (`guide`, verified 2026-12-25):
   first run, content sync, outbox notes, Claude linking, local uninstall, fleet
   monitoring, diagnostics, and retiring a departed team member's clients.
 - [Build and release guide](releasing.md) (`guide`, verified 2026-12-25):
@@ -28,7 +28,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-25): commands,
   options, `admin` subcommands, outputs, LaunchAgent behavior, environment
   variables, files, and exit status.
-- [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
+- [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-25):
   Ed25519 key generation, software manifest and content release signing,
   envelope verification, and `BRAINMAKER_SIGNING_KEY`.
 - [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-25):
