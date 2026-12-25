@@ -55,7 +55,7 @@ pub struct RetirePlan {
 /// and a person who left must keep none.
 pub fn retire_plan(config: &Config, selector: &Selector) -> Result<RetirePlan, AdminError> {
     let mut plan = RetirePlan::default();
-    for client in selected(config, selector)? {
+    for client in selected(config, selector)?.clients {
         // Only a retired client can hold an order, so the others cost no
         // request.
         let held = if client.retired {
@@ -132,6 +132,37 @@ pub fn retire_question(plan: &RetirePlan, outbox: removal::Outbox) -> String {
         plan.targets.len()
     );
     text
+}
+
+impl RetirePlan {
+    /// The lines that `admin retire` prints after it stored the orders: one
+    /// for each client too old to know removal orders, and how to read where
+    /// each removal stands. Every value from the server loses its control
+    /// characters.
+    pub fn closing_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for target in &self.targets {
+            if target.too_old {
+                lines.push(format!(
+                    "{} runs brainmaker {}, and removal orders came with \
+                     {FIRST_VERSION_WITH_REMOVAL}. It keeps its content until it updates, and \
+                     obeys at the first sync after that.",
+                    target.client_id,
+                    remote::printable(target.brainmaker_version.as_deref().unwrap_or("-"))
+                ));
+            }
+        }
+        if self.targets.iter().any(|target| !target.too_old) {
+            lines.push(
+                "Each client removes brainmaker at its next sync. Read where each removal \
+                 stands with admin diagnose."
+                    .to_string(),
+            );
+        } else {
+            lines.push("Read where each removal stands with admin diagnose.".to_string());
+        }
+        lines
+    }
 }
 
 /// Signs one removal order for each target, and stores it on the server.
@@ -471,5 +502,58 @@ mod tests {
         );
         assert!(!text.contains('\u{1b}'), "{text:?}");
         assert!(text.contains("last sync -"), "{text}");
+    }
+
+    #[test]
+    fn the_closing_lines_name_each_client_that_is_too_old() {
+        let target = |client_id: &str, version: &str, too_old: bool| Retiring {
+            client_id: client_id.to_string(),
+            operator: Some("operator-one".to_string()),
+            last_sync_at: Some("2026-10-05T10:00:03+02:00".to_string()),
+            brainmaker_version: Some(version.to_string()),
+            platform: Some("darwin-arm64".to_string()),
+            too_old,
+        };
+        let old_line = "brainmaker-sync-a runs brainmaker 0.1.9, and removal orders came with \
+                        0.1.10. It keeps its content until it updates, and obeys at the first \
+                        sync after that.";
+        let each_line = "Each client removes brainmaker at its next sync. Read where each \
+                         removal stands with admin diagnose.";
+        let read_line = "Read where each removal stands with admin diagnose.";
+
+        // One old and one current target: the old client gets its own line, and
+        // the current one still removes brainmaker at its next sync.
+        let mixed = RetirePlan {
+            targets: vec![
+                target("brainmaker-sync-a", "0.1.9", true),
+                target("brainmaker-sync-b", "0.1.10", false),
+            ],
+            ordered: Vec::new(),
+        };
+        assert_eq!(mixed.closing_lines(), [old_line, each_line]);
+
+        // Every target is too old: the line that promises removal at the next
+        // sync would be wrong, so only the read line remains.
+        let all_old = RetirePlan {
+            targets: vec![target("brainmaker-sync-a", "0.1.9", true)],
+            ordered: Vec::new(),
+        };
+        assert_eq!(all_old.closing_lines(), [old_line, read_line]);
+
+        // No target is too old: only the existing line.
+        let current = RetirePlan {
+            targets: vec![target("brainmaker-sync-a", "0.1.10", false)],
+            ordered: Vec::new(),
+        };
+        assert_eq!(current.closing_lines(), [each_line]);
+
+        // A version from the server loses its control characters.
+        let odd = RetirePlan {
+            targets: vec![target("brainmaker-sync-a", "0.1.9\u{1b}[2J", true)],
+            ordered: Vec::new(),
+        };
+        let lines = odd.closing_lines();
+        assert!(!lines[0].contains('\u{1b}'), "{lines:?}");
+        assert!(lines[0].contains("brainmaker 0.1.9[2J"), "{lines:?}");
     }
 }

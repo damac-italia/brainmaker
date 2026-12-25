@@ -5,6 +5,9 @@ All notable changes to `brainmaker` are recorded here.
 ## Unreleased
 
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
+- `admin diagnose` now names a client that stopped syncing, says when a silent client has no report that the server deletes reports after 30 days by default, says when it could not read a machine's Claude settings, and tells the administrator to update a client whose build refused the removal order's key or run `brainmaker uninstall` when that is not possible.
+- `admin retire` now names each client older than 0.1.10 after it stores the orders, and no longer says every client removes brainmaker at its next sync when every client is too old.
+- `admin status` now marks retired unregistered clients and all-retired operators, adds `retired` to each unregistered client in its JSON, and its manual explains that `waiting` and `outbox_pending` were counted before the last sync sent its notes.
 
 ## 0.1.12 (2026-12-22)
 

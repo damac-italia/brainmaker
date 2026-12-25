@@ -184,9 +184,9 @@ pub(crate) fn admin_retire(
     }
 
     admin::retire(config, &signer, &plan.targets, outbox, log)?;
-    log(
-        "Each client removes brainmaker at its next sync. Read where each removal stands with admin diagnose.",
-    );
+    for line in plan.closing_lines() {
+        log(&line);
+    }
     log(
         "Revoke a client at the issuer only after it reported the removal: a client that the issuer refuses never receives the order.",
     );

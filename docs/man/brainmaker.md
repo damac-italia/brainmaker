@@ -3,7 +3,7 @@ title = "brainmaker(1)"
 kind = "man"
 section = 1
 aliases = ["brainmaker", "sync", "outbox", "admin-cli", "removal-order"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["../INDEX.md", "../guide.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.env.md", "brainmaker-sign.md"]
 +++
 
@@ -345,8 +345,8 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 2. It reads the removal key: `--key <PATH>`, or `removal-signing.key` under the root, which is `~/.brainmaker/removal-signing.key`. The file holds a PKCS#8 Ed25519 key as hexadecimal, as `brainmaker-sign keygen` writes it. No command writes or removes that file, and `uninstall` leaves it with the root.
 3. It signs a probe with the key, and checks it against `REMOVAL_KEYS`. A key that this build does not trust stops the run, and the error names the public key: no client of this build would obey an order from it.
 4. It prints each client with its last sync, its version, and its platform, says what goes, and asks `Retire N client(s)? [y/N]`. Only `y` or `yes` goes on. With no terminal on standard input, the command fails, unless `--yes` is given. The question prints past `--quiet`.
-5. For each client, it signs an order with the time now, and sends it to `PUT {base}/{admin clients route}/<client_id>/removal` with its `outbox:read` token. It prints `Stored the removal order for <client ID>. The server retired the client, and gives it no content.`
-6. It prints how to read where each removal stands, and when to revoke the client.
+5. For each client, it signs an order with the time now, and sends it to `PUT {base}/{admin clients route}/<client_id>/removal` with its `outbox:read` token. It prints `Stored the removal order for <client ID>. The server retired the client, and gives it no content.` After the orders are stored, for each client whose last sync named a version older than 0.1.10 it prints `<client ID> runs brainmaker <version>, and removal orders came with 0.1.10. It keeps its content until it updates, and obeys at the first sync after that.`
+6. It prints `Each client removes brainmaker at its next sync. Read where each removal stands with admin diagnose.` when at least one target is not too old, or `Read where each removal stands with admin diagnose.` alone when every target is too old. It then says when to revoke the client.
 
 `--remove-outbox` writes `"outbox":"remove"` into each order. Without it the order says `keep`.
 
@@ -393,18 +393,20 @@ The command names these causes:
 
 | Finding | When |
 |---|---|
+| The client stopped syncing | The client is not retired, and the last sync is more than 7 days before `generated_at` of the fleet view. The finding says when it last synced, how many days before the server's answer, and that the machine can be off, its hook or its hourly agent can be gone, or the issuer can refuse its credential. Everything below is as old as that. It comes before the findings of the report. |
 | The client is too old to send notes | The server holds no report, and the last sync named a version older than 0.1.8, the first one with `push` |
-| The server holds no report | The server holds no report, and the last sync named another version, or none |
+| The server holds no report | The server holds no report, and the last sync named another version, or none. For a client that stopped syncing, the finding says that the server deletes a report 30 days after it came, unless its operator chose another time, so an old one can be gone, and to run `sync` on that machine to get a new one. |
 | The server never saw this client sync | The fleet view holds no last sync |
 | The report is older than the syncs | The last sync is more than a day after the last report. The state can then be old. |
 | The `SessionStart` hook is absent | `link.hook` is `absent`. `link` never ran, or `unlink` ran. The administrator's own install has no hook on purpose. The finding also says what to check for an operator who works in Cowork. |
+| brainmaker could not read the Claude settings | `link.hook` is `unknown`. The report does not say whether the `SessionStart` hook is there. |
 | Notes broke a rule | `outbox.rejected` is above 0. The finding names each rule that the run log holds, with its count. |
 | Notes wait | `outbox.waiting` is above 0. The finding names what the newest push line of the run log says. Because a failed token request and a failed upload both log `http`, HTTP statuses name the server or the issuer; `other` tells the administrator to run `brainmaker push` on that machine. |
 | Entries in the outbox are not notes | `outbox.ignored` is above 0. Something wrote a file with another ending than `.md`, or wrote into a folder. `push` never sends such an entry and never rejects it. |
 | No note was ever written | The hook is not absent, no note waits, none was rejected, none was sent, no entry is ignored, and the server holds none. The finding also says what to check for an operator who works in Cowork. |
 | The registry names no operator, or the client is retired | The fleet view says so. The server refuses the notes of such a client. |
 | A removal order waits | The server holds an order, and the client asked for no content since. A client that the issuer no longer accepts never receives the order. |
-| The client has the order and reported no removal | The server gave the order to the client. The finding names why: the last sync named a version older than 0.1.10, the first one with removal orders; or the run log holds a `410` line with the cause `signature`, so no removal key of that build signed the order; or with another cause, so the client refused the order for its shape or for its client ID. |
+| The client has the order and reported no removal | The server gave the order to the client. The finding names why: the last sync named a version older than 0.1.10, the first one with removal orders; or the run log holds a `410` line with the cause `signature`, so no removal key of that build signed the order. The order stays, and the client obeys it at the first sync after its brainmaker is a build that holds the key. On a Mac with the hourly agent that happens by itself after the next release; on any other machine someone must run `brainmaker self-update` there. When that is not possible, someone must run `brainmaker uninstall` there. With another cause, the client refused the order for its shape or for its client ID. |
 | The removal stopped part-way | The client reported `failed`. Files of brainmaker can remain. On a Mac, the hourly agent tries again while the program copy is there, so do not revoke the client before it reports the removal. On any other platform, nothing runs `sync` again once the hook is gone, so someone must run `brainmaker sync` or `brainmaker uninstall` on that machine. When the platform is absent, the finding names both cases. |
 | brainmaker removed itself | The client reported `removed`. The finding says when, whether the root directory stays, and how many notes that were never sent stayed or went. |
 | That machine runs an older version | The reported version is older than the version of this program |
@@ -436,11 +438,13 @@ With `--json`, the command prints an array with one object for each client. It h
 
 ### Admin status
 
-`admin status` prints the fleet: without `--json`, one line per operator, then one line per client that no operator holds. A value the server does not know prints as `-`.
+`admin status` prints the fleet: without `--json`, one line per operator, then one line per client that no operator holds. A value the server does not know prints as `-`. An operator whose clients are all retired prints `<operator>  retired  <n> client(s)  sent in 7 days <n>` in place of the row of dashes. A retired client that no operator holds prints `retired` after its client ID.
 
 ```text
 operator-one  last sync 2026-09-29T20:00:03+02:00  version 0.1.10  platform darwin-arm64  waiting 0  sent in 7 days 3
 unregistered  brainmaker-sync-old  last sync 2026-09-20T09:00:00+02:00  ip 198.51.100.4
+operator-two  retired  1 client(s)  sent in 7 days 0
+unregistered  brainmaker-sync-old-2  retired  last sync 2026-09-20T09:00:00+02:00  ip 198.51.100.5
 ```
 
 With `--json`, the command prints this shape. A key without a value is left out.
@@ -474,7 +478,7 @@ With `--json`, the command prints this shape. A key without a value is left out.
     }
   },
   "unregistered": [
-    { "client_id": "brainmaker-sync-old", "last_sync_at": "2026-09-20T09:00:00+02:00", "last_ip": "198.51.100.4" }
+    { "client_id": "brainmaker-sync-old", "retired": false, "last_sync_at": "2026-09-20T09:00:00+02:00", "last_ip": "198.51.100.4" }
   ]
 }
 ```
@@ -485,6 +489,9 @@ With `--json`, the command prints this shape. A key without a value is left out.
 | `client_id`, `platform`, `brainmaker_version`, `content_version`, `last_sync_at`, `outbox_pending` | The operator's most recently seen client that is not retired |
 | `last_push_at`, `notes_pushed_total`, `notes_pushed_7d` | All of the operator's clients |
 | `platform` | Brainmaker's platform key, such as `darwin-arm64` |
+| `retired` | Whether the server marks the client retired, for an operator's client or an unregistered one |
+
+`waiting` and `outbox_pending` are the counts that the client named at the start of its last sync, before that sync sent its notes, so a healthy machine can show notes that it sent a moment later.
 
 Every time passes through as the server sent it, in its report time zone with the offset. The command checks the shape of each time, and compares two times by the instant that each one names. With `--json`, the command prints JSON on standard output and every other line goes to standard error.
 

@@ -167,7 +167,10 @@ pub fn diagnose(
     selector: &Selector,
     limit: u32,
 ) -> Result<Vec<Diagnosis>, AdminError> {
-    selected(config, selector)?
+    let selection = selected(config, selector)?;
+    let generated_at = selection.generated_at;
+    selection
+        .clients
         .into_iter()
         .map(|client| {
             let url = config.admin_diagnostics_url(&client.id, FINDING_LINES);
@@ -187,6 +190,7 @@ pub fn diagnose(
                 removal.as_ref(),
                 found.report.as_ref(),
                 &found.events,
+                &generated_at,
             );
             found
                 .events

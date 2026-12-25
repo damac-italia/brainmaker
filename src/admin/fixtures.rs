@@ -146,7 +146,13 @@ pub(super) fn removal_found(
     let mut report = healthy();
     report["link"]["hook"] = json!("absent");
     let report: Report = serde_json::from_value(report).unwrap();
-    let found = findings(&client, Some(&removal), Some(&report), &events);
+    let found = findings(
+        &client,
+        Some(&removal),
+        Some(&report),
+        &events,
+        "2026-10-06T12:10:00+02:00",
+    );
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].contains("retired"), "{found:?}");
     found[1].clone()
