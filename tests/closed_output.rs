@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-
-#![cfg(target_os = "linux")]
-
 //! A failed write to standard output or standard error never ends the run
 //! early, and a document that cannot be written still exits 1.
+#![cfg(target_os = "linux")]
 
 use std::ffi::OsStr;
 use std::fs;
