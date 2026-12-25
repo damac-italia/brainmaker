@@ -60,14 +60,13 @@ use config::Config;
 fn main() -> ExitCode {
     let mut raw = Vec::new();
     for argument in std::env::args_os().skip(1) {
-        match argument.into_string() {
-            Ok(argument) => raw.push(argument),
-            Err(_) => {
-                output::notice(format_args!(
-                    "error: an argument is not valid Unicode; run brainmaker --help"
-                ));
-                return ExitCode::FAILURE;
-            }
+        if let Ok(argument) = argument.into_string() {
+            raw.push(argument);
+        } else {
+            output::notice(format_args!(
+                "error: an argument is not valid Unicode; run brainmaker --help"
+            ));
+            return ExitCode::FAILURE;
         }
     }
     match execute(raw.into_iter()) {
