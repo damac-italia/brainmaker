@@ -4,6 +4,8 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `push` now refuses a note whose frontmatter holds a line break other than LF or CRLF, such as a lone carriage return or a Unicode line separator, and moves it to `rejected/` with the rule and line. Before, the server stored it and `admin pull-outbox` refused it on every run, where it stayed at the head of the list for good.
+- `admin pull-outbox` now collects the notes behind one it cannot write: it asks for larger pages, up to 200 notes, when notes fail and still wait, retries a full failing page once with the larger page, and asks again with half as many notes when a page is past the 8 MiB cap. It keeps the smaller size for the run, logs when 200 or more failed notes hide the notes behind them, and names a body past its limit as too large instead of unreachable.
 - `push` and the push step of `sync` now move a note to `sent/` only when the server's answer carries the `received_at` that proves it holds the note. Before, any answer with HTTP 200 or 201 counted, so the maintenance page of a proxy, direct or behind a redirect, filed every waiting note under `sent/unknown/` while the server held none of them. Without `received_at` the note now stays in `outbox/`, and the run stops and says why. A note, a report, or an admin request that carries a body no longer follows a redirect.
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
 

@@ -1060,10 +1060,7 @@ mod tests {
 
         let error = fetch_text(&config, &eleven, 10).unwrap_err();
         match error {
-            RemoteError::TooLarge {
-                url,
-                limit,
-            } => {
+            RemoteError::TooLarge { url, limit } => {
                 assert_eq!(url, eleven);
                 assert_eq!(limit, 10);
             }

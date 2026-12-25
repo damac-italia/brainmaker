@@ -579,7 +579,7 @@ Treat synced content as known to every person who received it.
 | One line of the run log | 512 bytes; longer lines are skipped |
 | Diagnostics and removal responses for one client (`admin diagnose`) | 4 MiB each |
 | `410` response carrying a removal order | 64 KiB |
-| One page of notes for `admin pull-outbox` | 8 MiB |
+| One page of notes for `admin pull-outbox` | 8 MiB; past it the client asks again with half as many notes and keeps the smaller size for the run |
 | Fleet view and one client's sync log | 4 MiB |
 | Content manifest and software manifest | 1 MiB |
 | Content archive | 512 MiB |

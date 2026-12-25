@@ -198,7 +198,7 @@ The client reads `operator` alone: a name, or `null` when the server names no op
 
 ### `POST {base}/{outbox route}/<name>`
 
-Receives one note, with an `outbox:write` token. `<name>` must match `^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9-]{0,99}\.md$`. The body is the file as it is on disk, with `Content-Type: text/markdown; charset=utf-8`. The note file is 1 byte to 64 KiB of valid UTF-8 with no NUL and no byte-order mark, and its frontmatter follows the rules in [brainmaker(1)](man/brainmaker.md); the server applies the same rules.
+Receives one note, with an `outbox:write` token. `<name>` must match `^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9-]{0,99}\.md$`. The body is the file as it is on disk, with `Content-Type: text/markdown; charset=utf-8`. The note file is 1 byte to 64 KiB of valid UTF-8 with no NUL and no byte-order mark, and its frontmatter follows the rules in [brainmaker(1)](man/brainmaker.md), including the ban on a frontmatter line break other than LF or CRLF; the server applies the same rules, but it can still hold a note from a client older than that line-break rule.
 
 | Status | The client |
 |---|---|
@@ -263,7 +263,7 @@ Returns the notes that nobody acknowledged, oldest first, with an `outbox:read` 
   "sha256": "…", "size_bytes": 812, "received_at": "2026-09-29T18:12:40+02:00", "body": "---\n…" } ] }
 ```
 
-The client asks for 100 notes a page, and reads a page up to 8 MiB. A field that it does not know fails the command.
+`N` is from 1 to 200, and the default is 100. The client asks for 100 notes a page, then 100 plus the number of notes that failed in this run and still wait, at most 200. It reads a page up to 8 MiB; when a page exceeds that cap, it asks again with half as many notes and keeps the smaller size for the rest of the run. A field that it does not know fails the command.
 
 ### `POST {base}/{admin outbox route}/ack`
 
