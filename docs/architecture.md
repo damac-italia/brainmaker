@@ -56,6 +56,7 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `admin::status` | The fleet view in the shape of the admin's brief: the state of each team and the lines that the status command prints. |
 | `admin::syncs` | Reads the sync log of one client or of an operator's clients, and builds one line for each sync. |
 | `commands::admin` | The `admin` commands: the notes, the fleet state, the syncs, the diagnoses, and the removal orders. |
+| `commands::output` | The one place that writes to standard output and standard error: a line that cannot be written is dropped, a document that cannot be written is an error, and a closed pipe is no error. |
 | `commands::push` | The `push` command: sends the notes in the outbox to the server now. |
 | `commands::self_update` | The `self-update` command: checks the software manifest and replaces this build. |
 | `commands::status` | The `status` command and the lines it prints about this machine. |
@@ -136,7 +137,7 @@ These boundaries separate the trusted code from data it does not control.
 | Provisioning file to store | The endpoints and the client credentials | `provision::parse`, `provision::Settings::validate`, `provision::check_credential_set`, `url::check_base_url`, `config::Credentials::new` |
 | Store to process | The sealed settings | `secretstore::open`, which authenticates the file before it returns bytes |
 
-Only `remote` and `auth` open a socket, and both build the agent through `remote::build_agent`, so one place sets the timeouts and the user agent. Two places hold key material: `secretstore` holds the key that seals the settings, and `removal::Signer` holds the admin's removal key, which it reads from a file and never writes. Only `url` reads the scheme, host, and port of a URL, so both base-URL checks cannot drift apart. Only `src/main.rs` and the files below `src/commands/` print to standard output; every other module of `brainmaker` returns a typed error or reports through the `log` closure.
+Only `remote` and `auth` open a socket, and both build the agent through `remote::build_agent`, so one place sets the timeouts and the user agent. Two places hold key material: `secretstore` holds the key that seals the settings, and `removal::Signer` holds the admin's removal key, which it reads from a file and never writes. Only `url` reads the scheme, host, and port of a URL, so both base-URL checks cannot drift apart. Only `src/commands/output.rs` writes to standard output and standard error; `src/main.rs` and the files below `src/commands/` call it, and every other module of `brainmaker` returns a typed error or reports through the `log` closure.
 
 ## Errors
 

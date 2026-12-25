@@ -2,12 +2,13 @@
 
 //! The commands of brainmaker. Each one runs its module and prints the result.
 //!
-//! Only `src/main.rs`, which picks the command, and the files below
-//! `src/commands/` print to standard output.
+//! Only `src/commands/output.rs` writes to standard output and standard error.
+//! `src/main.rs` and the files below `src/commands/` call it.
 
 mod admin;
 #[cfg(test)]
 pub(crate) mod fixtures;
+pub(crate) mod output;
 mod push;
 mod self_update;
 mod status;
@@ -89,6 +90,8 @@ pub(crate) enum CommandError {
         clients.join(", ")
     )]
     OutboxStays { clients: Vec<String> },
+    #[error("cannot write to standard output")]
+    Output(#[source] io::Error),
     #[error("cannot print the question")]
     Question(#[source] io::Error),
     #[error("cannot read the answer")]

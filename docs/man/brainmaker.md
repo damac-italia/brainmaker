@@ -633,6 +633,8 @@ Two failures exit 1 after the new files are in place:
 - `sync` installed the new content and cannot write `state.json`. The next `sync` finds the old hash or none there, installs the release again, and writes the file. If the failed run used `--force` to install a release whose sequence is not higher, the next run needs `--force` too.
 - `self-update` replaced the running program and cannot replace the copy at `<root>/bin/brainmaker`. The next `self-update` with the new program replaces that copy; `--check` does not.
 
+A line that cannot be written changes no exit code: the run goes on, and the command still does its work. A JSON document, the version, the help, or the session context that cannot be written exits 1 with `error: cannot write to standard output`. A reader that closed the pipe is no error. A question that cannot be printed exits 1.
+
 A failed software check during `sync` does not change the exit code. `brainmaker` prints `notice: cannot check for a software update: ...` to standard error and exits 0, because the content is already in place. `--quiet` suppresses that notice.
 
 A server that `sync` cannot reach is treated the same way while content is installed: `brainmaker` prints `notice: cannot check the latest content version: ...` and `notice: the installed content <hash> stays in place.` to standard error, and exits 0. With nothing installed, or with `--force`, the failure exits 1.

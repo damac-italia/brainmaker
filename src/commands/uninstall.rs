@@ -29,11 +29,10 @@ pub(crate) fn uninstall(args: &Args, log: &dyn Fn(&str)) -> Result<(), CommandEr
         if !stdin.is_terminal() {
             return Err(CommandError::UninstallNeedsYes);
         }
-        print!(
-            "{}",
-            uninstall::question(layout.root(), &claude, agents.as_ref())
-        );
-        std::io::stdout().flush().map_err(CommandError::Question)?;
+        let question = uninstall::question(layout.root(), &claude, agents.as_ref());
+        let mut stdout = std::io::stdout().lock();
+        write!(stdout, "{question}").map_err(CommandError::Question)?;
+        stdout.flush().map_err(CommandError::Question)?;
         let mut answer = String::new();
         stdin.read_line(&mut answer).map_err(CommandError::Answer)?;
         if !uninstall::is_yes(&answer) {

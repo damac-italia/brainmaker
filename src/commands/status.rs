@@ -14,6 +14,8 @@ use crate::selfupdate;
 use crate::signature;
 use crate::state;
 
+use super::output;
+
 /// Prints where brainmaker lives, what content it holds, and what it can reach.
 pub(crate) fn status(config: &Config) {
     let installed = state::read(&config.state_file());
@@ -27,10 +29,10 @@ pub(crate) fn status(config: &Config) {
 
 /// Prints the paths, settings, and installed content that `status` shows.
 fn print_installation(config: &Config, installed: Option<&state::State>, content_dir: &Path) {
-    println!("root      {}", config.root().display());
-    println!("content   {}", content_dir.display());
-    println!("store     {}", config.store_path().display());
-    println!(
+    output::line(format_args!("root      {}", config.root().display()));
+    output::line(format_args!("content   {}", content_dir.display()));
+    output::line(format_args!("store     {}", config.store_path().display()));
+    output::line(format_args!(
         "settings  {}",
         match config.source() {
             config::Source::Imported { from, removed } => format!(
@@ -45,30 +47,30 @@ fn print_installation(config: &Config, installed: Option<&state::State>, content
             config::Source::Stored => "read from the sealed store".to_string(),
             config::Source::Environment => "read from the environment".to_string(),
         }
-    );
-    println!("api base  {}", config.base_url());
-    println!("token url {}", config.token_url_summary());
-    println!("auth      {}", config.credentials_summary());
-    println!("key       {}", secretstore::key_class());
-    println!("binding   {}", secretstore::binding().name());
+    ));
+    output::line(format_args!("api base  {}", config.base_url()));
+    output::line(format_args!("token url {}", config.token_url_summary()));
+    output::line(format_args!("auth      {}", config.credentials_summary()));
+    output::line(format_args!("key       {}", secretstore::key_class()));
+    output::line(format_args!("binding   {}", secretstore::binding().name()));
     // Both counts on one line. A second row would need its own label, and
     // "content" already names the content directory above, while any longer
     // label would not fit the column every other value starts at.
-    println!(
+    output::line(format_args!(
         "signing   {} trusted software key(s), {} trusted content key(s), {} trusted removal \
          key(s)",
         signature::key_count(),
         signature::content_key_count(),
         signature::removal_key_count()
-    );
-    println!(
+    ));
+    output::line(format_args!(
         "installed {}",
         installed.map_or("<none>", |state| state.hash.as_str())
-    );
-    println!(
+    ));
+    output::line(format_args!(
         "present   {}",
         if content_dir.is_dir() { "yes" } else { "no" }
-    );
+    ));
 }
 
 /// Prints the latest content hash and state that `status` shows.
@@ -78,59 +80,59 @@ fn print_latest_content(config: &Config, installed: Option<&state::State>, conte
     match remote::latest_release(config, &outbox::report_headers(config)) {
         // `status` changes nothing, so it only says that the order waits.
         Ok(remote::Latest::Removal(_)) => {
-            println!("latest    <none>");
-            println!(
+            output::line(format_args!("latest    <none>"));
+            output::line(format_args!(
                 "state     the administrator ordered the removal of brainmaker; the next sync \
                  removes it from this machine"
-            );
+            ));
         }
         Ok(remote::Latest::Release(release)) => {
             let latest = release.hash;
-            println!("latest    {latest}");
-            println!(
+            output::line(format_args!("latest    {latest}"));
+            output::line(format_args!(
                 "state     {}",
                 match installed {
                     Some(s) if s.hash == latest && content_dir.is_dir() => "up to date",
                     Some(_) => "stale",
                     None => "not installed",
                 }
-            );
+            ));
         }
         Err(error) => {
-            println!("latest    <unknown>");
-            println!("state     cannot check: {}", chain(&error));
+            output::line(format_args!("latest    <unknown>"));
+            output::line(format_args!("state     cannot check: {}", chain(&error)));
         }
     }
 }
 
 /// Prints the published software version and update row that `status` shows.
 fn print_software_update(config: &Config) {
-    println!("software  {}", selfupdate::CURRENT_VERSION);
-    println!("platform  {}", selfupdate::platform_key());
+    output::line(format_args!("software  {}", selfupdate::CURRENT_VERSION));
+    output::line(format_args!("platform  {}", selfupdate::platform_key()));
     match selfupdate::check(config) {
         Ok(selfupdate::Check::UpToDate { version, .. }) => {
-            println!("published {version}");
-            println!("update    none");
+            output::line(format_args!("published {version}"));
+            output::line(format_args!("update    none"));
         }
         Ok(selfupdate::Check::Newer { latest, .. }) => {
-            println!("published {latest}");
-            println!(
+            output::line(format_args!("published {latest}"));
+            output::line(format_args!(
                 "update    available; run {}",
                 selfupdate::self_update_command()
-            );
+            ));
         }
         Ok(selfupdate::Check::NewerElsewhere {
             latest, offered, ..
         }) => {
-            println!("published {latest}");
-            println!(
+            output::line(format_args!("published {latest}"));
+            output::line(format_args!(
                 "update    not built for this platform; the manifest offers {}",
                 offered.join(", ")
-            );
+            ));
         }
         Err(error) => {
-            println!("published <unknown>");
-            println!("update    cannot check: {}", chain(&error));
+            output::line(format_args!("published <unknown>"));
+            output::line(format_args!("update    cannot check: {}", chain(&error)));
         }
     }
 }
@@ -139,28 +141,28 @@ fn print_software_update(config: &Config) {
 fn print_outbox_state(config: &Config) {
     // From the files alone: the operator that the last sync wrote, and the
     // notes on this machine.
-    println!(
+    output::line(format_args!(
         "operator  {}",
         outbox::read_operator(config).unwrap_or_else(|| "<none>".to_string())
-    );
+    ));
     let counts = outbox::counts(config);
-    println!(
+    output::line(format_args!(
         "outbox    {} waiting, {} rejected",
         counts.waiting, counts.rejected
-    );
-    println!(
+    ));
+    output::line(format_args!(
         "pushed    {}",
         outbox::read_push_state(config).map_or_else(
             || "<none>".to_string(),
             |state| age(state.last_push_at_unix)
         )
-    );
-    println!(
+    ));
+    output::line(format_args!(
         "reported  {}",
         diagnostics::read_record(config)
             .and_then(|record| record.last_report_at_unix)
             .map_or_else(|| "<none>".to_string(), age)
-    );
+    ));
 }
 
 /// The age of a moment, in the largest whole unit: `2 days ago`.
