@@ -2,7 +2,7 @@
 title = "Runtime flows"
 kind = "reference"
 aliases = ["flow", "flows", "runtime-flows"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "architecture.md", "server-api.md", "security.md", "man/brainmaker.md"]
 +++
 
@@ -616,7 +616,7 @@ sequenceDiagram
     participant link
     participant disk as root directory
     commands->>commands: ask the question, unless --yes
-    commands->>uninstall: uninstall(layout, claude, agents, Keep, log)
+    commands->>uninstall: uninstall(layout, claude, agents, MustGo, Keep, log)
     alt the root exists and holds neither mark
         uninstall-->>commands: Report, unrecognised
     else
@@ -661,7 +661,10 @@ Steps:
    was the copy under the root, and asks you to restart any open Claude session when
    the hook was removed.
 
-A removal that fails part-way returns the error, and the run exits 1. The marks go last, so the
+A removal that fails part-way returns the error, and the run exits 1. That includes a piece of the
+bridge that cannot be changed, such as a damaged block in `CLAUDE.md`: the run then stops in step 5,
+before it touches the root, because the person can repair the file and run the command again. Only
+a [removal order](#removal-order) goes past such a piece. The marks go last, so the
 next run still recognises the root and removes the rest. `uninstall` takes no lock, so do not run
 it while a `sync` or a `self-update` runs.
 
@@ -748,7 +751,7 @@ sequenceDiagram
         sync-->>commands: Removal
         commands->>removal: obey(config, order, log)
         removal->>removal: wait for the install lock, then release it
-        removal->>uninstall: uninstall(layout, claude, no agent, Keep or Remove, log)
+        removal->>uninstall: uninstall(layout, claude, no agent, MayStay, Keep or Remove, log)
         removal->>API: POST {base}/{diagnostics route}/removal
         removal->>removal: on a Mac, delete the list of the hourly agent, then unload the agent
         removal-->>commands: Removed
@@ -783,13 +786,16 @@ Steps:
    the agent are still there, so the next `sync` obeys.
 8. `removal::obey` runs the steps of [Uninstall](#uninstall) from step 3, with
    no question, and with no agent location: the hourly agent stays for step 11. The order says
-   whether `outbox/` joins the list of step 6.
+   whether `outbox/` joins the list of step 6. In place of `link::remove_bridge`, it runs
+   `link::remove_bridge_pieces`: a piece of the bridge that cannot be changed stays as it is, and
+   the pieces after it and everything under the root still go.
 9. `removal::obey` sends the removal report through
    `removal::send`: the outcome, whether the root stays, and the count of
    notes that were never sent. It goes only when the run received a `sync` token, with that token,
    to `remote::post_removal_report`. Nothing reads the answer.
 10. `removal::obey` returns an error when the removal stopped part-way, after
-    the report said `failed`. The hourly agent of a Mac is then still there, and its next run
+    the report said `failed`. The word means that a path under the root could not be removed, or
+    that the root carries no mark; a piece of the bridge that stayed is no failure. The hourly agent of a Mac is then still there, and its next run
     tries again.
 11. Last of all, `removal::obey` removes the hourly agent of a Mac through
     `schedule::remove_from_within`. The property list goes first, so no later login loads
@@ -797,7 +803,8 @@ Steps:
     reverse of `unlink`, and it comes after the report, for one reason: the hourly agent is the
     usual caller of this `sync`, and launchd stops the processes of a job when it unloads the
     job. Nothing is left to do when that happens.
-12. `commands::sync::remove_on_order` prints that brainmaker is removed, and what stays.
+12. `commands::sync::remove_on_order` prints that brainmaker is removed, and what stays, past
+    `--quiet`: each piece of the bridge that could not go, the root, and the unsent notes.
     A run that its own agent started can end in step 11, before these lines.
 
 Failure paths:
@@ -808,7 +815,8 @@ Failure paths:
 | The order names another client, or holds a field or an order that this build does not know | The content stays, and the exit code stays 0. The run log names the cause `other`. |
 | Another run holds the install lock for 30 seconds | Nothing is removed, and the exit code is 0. The next `sync` obeys. |
 | The root carries no mark of brainmaker | Nothing is removed, the report says `failed`, and the run exits 1 |
-| A path cannot be removed | The run stops there, the report says `failed`, and the run exits 1. The hook can be gone by then. On a Mac the hourly agent stays, and its next run tries again while the program copy is there. Elsewhere nothing runs `sync` again. |
+| A piece of the bridge cannot be changed, such as a damaged block in `CLAUDE.md` | The piece stays as it is, everything else goes, the report says `removed`, and the exit code is 0. `sync` prints the reason, which names the file. A hook that stays names a program that is gone. |
+| A path under the root cannot be removed | The run stops there, the report says `failed`, and the run exits 1. The hook can be gone by then. On a Mac the hourly agent stays, and its next run tries again while the program copy is there. Elsewhere nothing runs `sync` again. |
 | The property list of the hourly agent cannot be removed | A `notice:` line. The removal is done and reported, and the agent then fails each hour on a program that is gone. |
 | The removal report cannot be sent | Nothing changes: the removal is done, and the exit code is 0 |
 | The home directory is unknown | Nothing is removed, and the run exits 1 |

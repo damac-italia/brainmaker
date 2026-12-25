@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- A removal that the administrator ordered now goes past a file in `~/.claude` that brainmaker cannot change, such as a `CLAUDE.md` with a damaged block or a `settings.json` that is not JSON: it leaves that file as it is, removes everything else, reports `removed`, and `sync` prints which file stayed, even under `--quiet`. Before, such a file stopped the removal, and the content and the sealed credentials stayed on the machine. `uninstall` and `unlink` still stop at such a file.
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
 
 ## 0.1.12 (2026-12-22)

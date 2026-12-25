@@ -2,7 +2,7 @@
 title = "Server HTTP API"
 kind = "reference"
 aliases = ["server-api", "http-api", "api", "routes", "diagnostic-report", "removal-order"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "man/brainmaker.env.md", "man/brainmaker.md", "man/brainmaker-sign.md", "releasing.md", "architecture.md"]
 +++
 
@@ -495,10 +495,10 @@ When `sync` obeys, it does these steps and nothing after them. It asks no operat
 
 1. It prints `The administrator of this brainmaker ordered its removal from this machine.` to stdout, past `--quiet`.
 2. It waits up to 30 seconds for the install lock, so that a run that installs content ends first. When the lock stays held, it removes nothing, prints `Another brainmaker run is installing content, so nothing was removed. The next sync removes brainmaker.`, and exits 0. The hook and the agent are still there, so the next `sync` obeys.
-3. It removes what `uninstall` removes, with no question, from the default Claude directory: the skill links, the hook, the `CLAUDE.md` block, and everything under the root. The hourly LaunchAgent of a Mac stays for step 5. The lines for each path follow `--quiet`.
+3. It removes what `uninstall` removes, with no question, from the default Claude directory: the skill links, the hook, the `CLAUDE.md` block, and everything under the root. A skill link, a hook, or a block that it cannot remove, such as a block in `CLAUDE.md` that lost one of its two marker lines, stays as it is, and everything else still goes. The hourly LaunchAgent of a Mac stays for step 5. The lines for each path follow `--quiet`.
 4. It sends the removal report to `POST {base}/{diagnostics route}/removal`, with the `sync` token that the run holds in memory. A report that fails changes nothing.
 5. On a Mac, it deletes `~/Library/LaunchAgents/it.damac.brainmaker.plist`, and then unloads the agent with `launchctl bootout gui/<uid>/it.damac.brainmaker`. This step is the last one that changes anything. The hourly agent is the usual caller of this `sync`, and launchd stops a run when it unloads the agent that started it, so nothing may be left to do. A removal that failed in step 3 never reaches this step: the agent stays, and its next run tries again.
-6. It prints `brainmaker is removed from this machine.`, then `The directory <root> stays, with what brainmaker did not remove.` when the root stays, and then how many notes that were never sent stay in the outbox, or went with it. A run that its own agent started can end in step 5, before these lines.
+6. It prints `brainmaker is removed from this machine.`, then `A part of brainmaker stays in the Claude directory: <reason>` for each part that step 3 left there, then `The directory <root> stays, with what brainmaker did not remove.` when the root stays, and then how many notes that were never sent stay in the outbox, or went with it. A run that its own agent started can end in step 5, before these lines.
 
 ### Removal report
 
@@ -511,7 +511,7 @@ The removal report is JSON, and every value in it is a word from a fixed list or
 | Field | Value |
 |---|---|
 | `schema` | `1` |
-| `outcome` | `removed` when the removal ran to its end. `failed` when it stopped on an error, or when the root carries no mark of brainmaker. |
+| `outcome` | `removed` when everything of brainmaker under the root is gone, or the root stays for a reason in `root`. `failed` when the removal stopped on an error under the root, or when the root carries no mark of brainmaker. No word tells the server that a part stayed in the Claude directory. |
 | `root` | `removed` when the root directory is gone. `kept` when it stays: for the outbox, for a file that brainmaker did not write, or on Windows for the program that ran. Absent with `failed`. |
 | `notes_unsent` | The notes that waited and the notes that were rejected, at most 100000. They stayed with the outbox, or went with it. Absent with `failed`. |
 
