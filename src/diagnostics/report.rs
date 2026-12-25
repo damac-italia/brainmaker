@@ -475,7 +475,7 @@ mod tests {
             Route::token("outbox:write", r#"{"access_token":"write-token-value"}"#),
             Route::post(
                 "/outbox/2026-09-30-riservata.md",
-                r#"{"error":"the note names Mario Rossi"}"#,
+                r#"{"error":"the note names Operator Two"}"#,
             )
             .status(400),
             stored(),
@@ -489,7 +489,7 @@ mod tests {
             "2026-09-30-segreto.md",
             "---\nkind: parola-segreta\ndomain: damac\n---\nTesto riservato.\n",
         );
-        fs::write(config.operator_file(), "gabriele\n").unwrap();
+        fs::write(config.operator_file(), "operator-one\n").unwrap();
         // A file that push does not read as a note: only its count may leave.
         fs::write(
             config.outbox_dir().join("preventivo-cliente-nascosto.txt"),
@@ -524,8 +524,8 @@ mod tests {
             "segreto",
             "parola-segreta",
             "IT60X0542811101000000123456",
-            "Mario Rossi",
-            "gabriele",
+            "Operator Two",
+            "operator-one",
             "Testo",
             "preventivo",
             "nascosto",
@@ -538,7 +538,7 @@ mod tests {
         }
         // The run log on the disk holds none of them either.
         let log = fs::read_to_string(config.run_log_file()).unwrap();
-        for private in ["the-client-secret", "parola-segreta", "Mario Rossi", "://"] {
+        for private in ["the-client-secret", "parola-segreta", "Operator Two", "://"] {
             assert!(!log.contains(private), "the run log holds {private:?}");
         }
         // What it does hold: the rule of each refusal, as a word.

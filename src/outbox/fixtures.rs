@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::testutil::{Server, temp_dir};
 
 pub(super) const NOTE: &str =
-    "---\nkind: fact\ndomain: damac\nauthor: gabriele\n---\n\n# Lezione\n";
+    "---\nkind: fact\ndomain: damac\nauthor: operator-one\n---\n\n# Lezione\n";
 
 /// Writes a note that changed `age` ago.
 pub(super) fn write_note(config: &Config, name: &str, body: &[u8], age: Duration) -> PathBuf {

@@ -204,22 +204,22 @@ mod tests {
     fn the_team_state_takes_the_newest_live_client_and_sums_the_notes() {
         let server = fleet_server(fleet_body(&[
             client(
-                "brainmaker-sync-gabriele",
-                Some("gabriele"),
+                "brainmaker-sync-operator-one",
+                Some("operator-one"),
                 false,
                 Some("2026-10-25T02:30:00+02:00"),
             ),
             // Seen later by the instant, though its text sorts first.
             client(
-                "brainmaker-sync-gabriele-2",
-                Some("gabriele"),
+                "brainmaker-sync-operator-one-2",
+                Some("operator-one"),
                 false,
                 Some("2026-10-25T02:10:00+01:00"),
             ),
             // Seen last of all, but retired.
             client(
-                "brainmaker-sync-gabriele-old",
-                Some("gabriele"),
+                "brainmaker-sync-operator-one-old",
+                Some("operator-one"),
                 true,
                 Some("2026-10-26T09:00:00+01:00"),
             ),
@@ -236,23 +236,23 @@ mod tests {
         let state = team_state(&fleet(&config).unwrap());
         let json = serde_json::to_value(&state).unwrap();
 
-        let gabriele = &json["operators"]["gabriele"];
-        assert_eq!(gabriele["client_id"], "brainmaker-sync-gabriele-2");
+        let operator_one = &json["operators"]["operator-one"];
+        assert_eq!(operator_one["client_id"], "brainmaker-sync-operator-one-2");
         assert_eq!(
-            gabriele["brainmaker_version"],
-            "v-brainmaker-sync-gabriele-2"
+            operator_one["brainmaker_version"],
+            "v-brainmaker-sync-operator-one-2"
         );
-        assert_eq!(gabriele["last_sync_at"], "2026-10-25T02:10:00+01:00");
+        assert_eq!(operator_one["last_sync_at"], "2026-10-25T02:10:00+01:00");
         assert_eq!(
-            gabriele["last_push_at"], "2026-10-26T09:00:00+01:00",
+            operator_one["last_push_at"], "2026-10-26T09:00:00+01:00",
             "all clients"
         );
-        assert_eq!(gabriele["notes_pushed_total"], 6);
-        assert_eq!(gabriele["notes_pushed_7d"], 3);
-        assert_eq!(gabriele["outbox_pending"], 1);
-        assert_eq!(gabriele["clients"].as_array().unwrap().len(), 3);
-        assert_eq!(gabriele["clients"][2]["retired"], true);
-        assert!(gabriele.get("access_enabled").is_none());
+        assert_eq!(operator_one["notes_pushed_total"], 6);
+        assert_eq!(operator_one["notes_pushed_7d"], 3);
+        assert_eq!(operator_one["outbox_pending"], 1);
+        assert_eq!(operator_one["clients"].as_array().unwrap().len(), 3);
+        assert_eq!(operator_one["clients"][2]["retired"], true);
+        assert!(operator_one.get("access_enabled").is_none());
         assert_eq!(
             json["unregistered"],
             serde_json::json!([{
@@ -268,7 +268,7 @@ mod tests {
         let lines = status_lines(&state);
         assert_eq!(
             lines[0],
-            "gabriele  last sync 2026-10-25T02:10:00+01:00  version v-brainmaker-sync-gabriele-2  \
+            "operator-one  last sync 2026-10-25T02:10:00+01:00  version v-brainmaker-sync-operator-one-2  \
              platform darwin-arm64  waiting 1  sent in 7 days 3"
         );
         assert_eq!(
@@ -280,7 +280,12 @@ mod tests {
 
     #[test]
     fn a_key_without_a_value_is_left_out() {
-        let mut never = client("brainmaker-sync-anna", Some("anna"), false, None);
+        let mut never = client(
+            "brainmaker-sync-operator-two",
+            Some("operator-two"),
+            false,
+            None,
+        );
         for key in [
             "platform",
             "brainmaker_version",
@@ -300,8 +305,8 @@ mod tests {
         let json = serde_json::to_value(team_state(&fleet(&config).unwrap())).unwrap();
 
         assert_eq!(json["bundle"], serde_json::json!({}));
-        let anna = json["operators"]["anna"].as_object().unwrap();
-        let keys: Vec<&str> = anna.keys().map(String::as_str).collect();
+        let operator_two = json["operators"]["operator-two"].as_object().unwrap();
+        let keys: Vec<&str> = operator_two.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
             [

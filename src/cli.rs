@@ -870,9 +870,9 @@ mod tests {
         assert_eq!(args.command, Command::AdminStatus);
         assert!(args.has(Flag::Json));
 
-        let args = run(&["admin", "syncs", "gabriele", "--limit", "10", "--json"]);
+        let args = run(&["admin", "syncs", "operator-one", "--limit", "10", "--json"]);
         assert_eq!(args.command, Command::AdminSyncs);
-        assert_eq!(args.target.as_deref(), Some("gabriele"));
+        assert_eq!(args.target.as_deref(), Some("operator-one"));
         assert_eq!(args.limit, Some(10));
 
         let args = run(&["admin", "syncs", "--client", "brainmaker-sync-old"]);
@@ -882,9 +882,16 @@ mod tests {
 
     #[test]
     fn parses_the_diagnose_command_with_an_operator_or_a_client() {
-        let args = run(&["admin", "diagnose", "gabriele", "--limit", "5", "--json"]);
+        let args = run(&[
+            "admin",
+            "diagnose",
+            "operator-one",
+            "--limit",
+            "5",
+            "--json",
+        ]);
         assert_eq!(args.command, Command::AdminDiagnose);
-        assert_eq!(args.target.as_deref(), Some("gabriele"));
+        assert_eq!(args.target.as_deref(), Some("operator-one"));
         assert_eq!(args.limit, Some(5));
         assert!(args.has(Flag::Json));
 
@@ -896,7 +903,7 @@ mod tests {
         for (items, needle) in [
             (&["admin", "diagnose"][..], "needs an operator"),
             (
-                &["admin", "diagnose", "gabriele", "--client", "c1c"][..],
+                &["admin", "diagnose", "operator-one", "--client", "c1c"][..],
                 "and not both",
             ),
             (&["admin", "diagnose", "a", "b"][..], "unknown argument"),
@@ -914,9 +921,9 @@ mod tests {
 
     #[test]
     fn parses_the_retire_command_with_an_operator_or_a_client() {
-        let args = run(&["admin", "retire", "gabriele"]);
+        let args = run(&["admin", "retire", "operator-one"]);
         assert_eq!(args.command, Command::AdminRetire);
-        assert_eq!(args.target.as_deref(), Some("gabriele"));
+        assert_eq!(args.target.as_deref(), Some("operator-one"));
         assert!(!args.has(Flag::RemoveOutbox) && !args.has(Flag::Yes));
         assert_eq!(args.key, None);
 
@@ -939,7 +946,7 @@ mod tests {
         for (items, needle) in [
             (&["admin", "retire"][..], "needs an operator"),
             (
-                &["admin", "retire", "gabriele", "--client", "c1c"][..],
+                &["admin", "retire", "operator-one", "--client", "c1c"][..],
                 "and not both",
             ),
             (&["admin", "retire", "a", "b"][..], "unknown argument"),
@@ -948,7 +955,7 @@ mod tests {
                 "--json has no effect with admin retire",
             ),
             (&["admin", "retire", "g", "--key"][..], "--key needs a path"),
-            (&["retire", "gabriele"][..], "unknown argument"),
+            (&["retire", "operator-one"][..], "unknown argument"),
             // The two options of retire belong to no other command.
             (
                 &["admin", "diagnose", "g", "--remove-outbox"][..],
@@ -979,7 +986,7 @@ mod tests {
             (&["admin", "pull-outbox"][..], "needs the directory"),
             (&["admin", "syncs"][..], "needs an operator"),
             (
-                &["admin", "syncs", "gabriele", "--client", "c1c"][..],
+                &["admin", "syncs", "operator-one", "--client", "c1c"][..],
                 "and not both",
             ),
             (&["admin", "status", "extra"][..], "unknown argument"),

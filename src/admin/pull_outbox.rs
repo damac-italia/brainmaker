@@ -591,7 +591,7 @@ mod tests {
         assert!(stamp("---\nkind: fact\n", "operator-one", &[]).is_err());
     }
 
-    const BODY: &str = "---\nkind: fact\ndomain: damac\nauthor: matteo\n---\n\n# Lezione\n";
+    const BODY: &str = "---\nkind: fact\ndomain: damac\nauthor: operator-two\n---\n\n# Lezione\n";
 
     fn sha(text: &str) -> String {
         hex(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
@@ -600,8 +600,8 @@ mod tests {
     fn note(id: &str, name: &str, received_at: &str, flags: &[&str]) -> serde_json::Value {
         serde_json::json!({
             "id": id,
-            "operator": "gabriele",
-            "client_id": "brainmaker-sync-gabriele",
+            "operator": "operator-one",
+            "client_id": "brainmaker-sync-operator-one",
             "name": name,
             "kind": "fact",
             "domain": "damac",
@@ -663,15 +663,15 @@ mod tests {
 
         let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
 
-        let first = inbox.join("2026-09-30-gabriele-2026-09-29-lezioni-firma.md");
-        let second = inbox.join("2026-09-29-gabriele-2026-09-29-altro.md");
+        let first = inbox.join("2026-09-30-operator-one-2026-09-29-lezioni-firma.md");
+        let second = inbox.join("2026-09-29-operator-one-2026-09-29-altro.md");
         assert_eq!(pulled.written, vec![first.clone(), second.clone()]);
         assert_eq!(pulled.failed, Vec::<(String, String)>::new());
         assert_eq!(pulled.acked, 2);
         let text = fs::read_to_string(&first).unwrap();
-        assert!(text.contains("\nauthor: gabriele\n"), "{text}");
+        assert!(text.contains("\nauthor: operator-one\n"), "{text}");
         assert!(text.contains("\nreview_flags: [iban]\n"), "{text}");
-        assert!(!text.contains("matteo"), "{text}");
+        assert!(!text.contains("operator-two"), "{text}");
         assert!(
             fs::read_to_string(&second)
                 .unwrap()
@@ -711,14 +711,14 @@ mod tests {
             r#"{"acked":1}"#,
         );
         let (dir, config, inbox) = admin_config(&server, "admin-numbered");
-        let taken = inbox.join("2026-09-29-gabriele-2026-09-29-a.md");
+        let taken = inbox.join("2026-09-29-operator-one-2026-09-29-a.md");
         fs::write(&taken, "someone else's file").unwrap();
 
         let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
 
         assert_eq!(
             pulled.written,
-            vec![inbox.join("2026-09-29-gabriele-2026-09-29-a-2.md")]
+            vec![inbox.join("2026-09-29-operator-one-2026-09-29-a-2.md")]
         );
         assert_eq!(fs::read_to_string(&taken).unwrap(), "someone else's file");
         fs::remove_dir_all(&dir).unwrap();
@@ -869,8 +869,8 @@ mod tests {
             r#"{"acked":1}"#,
         );
         let (dir, config, inbox) = admin_config(&server, "admin-identical");
-        let path = inbox.join("2026-09-29-gabriele-2026-09-29-a.md");
-        fs::write(&path, stamp(BODY, "gabriele", &[]).unwrap()).unwrap();
+        let path = inbox.join("2026-09-29-operator-one-2026-09-29-a.md");
+        fs::write(&path, stamp(BODY, "operator-one", &[]).unwrap()).unwrap();
 
         let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
 

@@ -211,7 +211,7 @@ mod tests {
             r#"{"last_push_at_unix":1790500000,"last_push_notes":2}"#,
         )
         .unwrap();
-        fs::write(config.operator_file(), "gabriele\n").unwrap();
+        fs::write(config.operator_file(), "operator-one\n").unwrap();
         // A note with the wrong ending, and a note in a folder: push reads
         // neither, and the state counts both.
         fs::write(config.outbox_dir().join("2026-09-30-g.txt"), NOTE).unwrap();

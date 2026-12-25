@@ -60,7 +60,7 @@ pub(super) fn outbox_routes() -> Vec<Route> {
         Route::token("outbox:write", r#"{"access_token":"w"}"#),
         Route::get(
             "/whoami",
-            r#"{"client_id":"c","operator":"gabriele","display_name":"G"}"#,
+            r#"{"client_id":"c","operator":"operator-one","display_name":"O"}"#,
         ),
         Route::post(
             "/outbox/2026-09-30-a.md",

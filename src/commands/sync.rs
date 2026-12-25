@@ -414,10 +414,10 @@ mod tests {
         let mut routes = vec![
             Route::token("sync", r#"{"access_token":"s"}"#),
             Route::token("outbox:write", r#"{"access_token":"w"}"#),
-            Route::get("/whoami", r#"{"client_id":"c","operator":"gabriele","display_name":"G"}"#),
+            Route::get("/whoami", r#"{"client_id":"c","operator":"operator-one","display_name":"O"}"#),
             Route::post(
                 "/outbox/2026-09-30-a.md",
-                r#"{"id":"x","sha256":"y","operator":"gabriele","received_at":"2026-09-30T10:00:00+02:00","duplicate":false}"#,
+                r#"{"id":"x","sha256":"y","operator":"operator-one","received_at":"2026-09-30T10:00:00+02:00","duplicate":false}"#,
             )
             .status(201),
         ];
@@ -432,7 +432,7 @@ mod tests {
         assert!(config.content_dir().join("CLAUDE.md").is_file());
         assert_eq!(
             fs::read_to_string(config.operator_file()).unwrap(),
-            "gabriele\n"
+            "operator-one\n"
         );
         assert!(
             config
@@ -578,7 +578,7 @@ mod tests {
         let mut routes = vec![
             Route::token("sync", r#"{"error":"invalid_client"}"#).status(401),
             Route::token("outbox:write", r#"{"access_token":"w"}"#),
-            Route::get("/whoami", r#"{"operator":"gabriele"}"#),
+            Route::get("/whoami", r#"{"operator":"operator-one"}"#),
         ];
         routes.extend(release(&signer));
         let server = Server::start(routes);
@@ -671,7 +671,7 @@ mod tests {
         assert!(config.content_dir().join("CLAUDE.md").is_file());
         assert_eq!(
             fs::read_to_string(config.operator_file()).unwrap(),
-            "gabriele\n"
+            "operator-one\n"
         );
         assert_eq!(outbox::counts(&config).waiting, 0, "the note was sent");
         // The report was tried once, and its lines wait for a later server.
@@ -740,7 +740,7 @@ mod tests {
         let dir = temp_dir("main-sync-content-failed");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
         settled_note(&config, "2026-09-30-a.md");
-        fs::write(config.operator_file(), "gabriele\n").unwrap();
+        fs::write(config.operator_file(), "operator-one\n").unwrap();
 
         let error = sync_command(&config, &args(), &quiet).unwrap_err();
 

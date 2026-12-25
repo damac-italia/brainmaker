@@ -237,17 +237,17 @@ mod tests {
         .to_string()
     }
 
-    /// A fleet of gabriele with three clients, and one client of anna:
+    /// A fleet of operator-one with three clients, and one client of operator-two:
     /// `a` works, `b` is retired and holds an order, `c` is retired with none.
     fn retire_server() -> Server {
         let mut a = client(
             "brainmaker-sync-a",
-            Some("gabriele"),
+            Some("operator-one"),
             false,
             Some("2026-10-05T10:00:03+02:00"),
         );
         a["brainmaker_version"] = json!("0.1.9");
-        let mut c = client("brainmaker-sync-c", Some("gabriele"), true, None);
+        let mut c = client("brainmaker-sync-c", Some("operator-one"), true, None);
         c["brainmaker_version"] = json!("0.1.10");
         Server::start(vec![
             Route::token("outbox:read", r#"{"access_token":"r"}"#),
@@ -255,9 +255,9 @@ mod tests {
                 "/admin/clients",
                 fleet_body(&[
                     a,
-                    client("brainmaker-sync-b", Some("gabriele"), true, None),
+                    client("brainmaker-sync-b", Some("operator-one"), true, None),
                     c,
-                    client("brainmaker-sync-x", Some("anna"), false, None),
+                    client("brainmaker-sync-x", Some("operator-two"), false, None),
                 ]),
             ),
             Route::get(
@@ -289,7 +289,7 @@ mod tests {
         let dir = temp_dir("admin-retire-plan");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
 
-        let plan = retire_plan(&config, &Selector::Operator("gabriele".into())).unwrap();
+        let plan = retire_plan(&config, &Selector::Operator("operator-one".into())).unwrap();
 
         let ids: Vec<&str> = plan.targets.iter().map(|t| t.client_id.as_str()).collect();
         assert_eq!(ids, ["brainmaker-sync-a", "brainmaker-sync-c"]);
@@ -325,7 +325,7 @@ mod tests {
         // nobody.
         let plan = retire_plan(&config, &Selector::Client("brainmaker-sync-x".into())).unwrap();
         assert_eq!(plan.targets.len(), 1);
-        assert_eq!(plan.targets[0].operator.as_deref(), Some("anna"));
+        assert_eq!(plan.targets[0].operator.as_deref(), Some("operator-two"));
         let error = retire_plan(&config, &Selector::Operator("nobody".into())).unwrap_err();
         assert!(error.to_string().contains("no client to nobody"), "{error}");
         assert!(retire_plan(&config, &Selector::Client("../admin".into())).is_err());
@@ -338,7 +338,7 @@ mod tests {
         let dir = temp_dir("admin-retire");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
         let signer = removal_signer(&dir);
-        let plan = retire_plan(&config, &Selector::Operator("gabriele".into())).unwrap();
+        let plan = retire_plan(&config, &Selector::Operator("operator-one".into())).unwrap();
 
         let lines = std::cell::RefCell::new(Vec::new());
         let log = |line: &str| lines.borrow_mut().push(line.to_string());
@@ -397,13 +397,18 @@ mod tests {
             Route::token("outbox:read", r#"{"access_token":"r"}"#),
             Route::get(
                 "/admin/clients",
-                fleet_body(&[client("brainmaker-sync-a", Some("gabriele"), false, None)]),
+                fleet_body(&[client(
+                    "brainmaker-sync-a",
+                    Some("operator-one"),
+                    false,
+                    None,
+                )]),
             ),
         ]);
         let dir = temp_dir("admin-retire-old-server");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
         let signer = removal_signer(&dir);
-        let plan = retire_plan(&config, &Selector::Operator("gabriele".into())).unwrap();
+        let plan = retire_plan(&config, &Selector::Operator("operator-one".into())).unwrap();
 
         let error = retire(
             &config,
@@ -450,7 +455,7 @@ mod tests {
     fn the_retire_question_names_each_client_and_what_goes() {
         let target = |client_id: &str, version: &str, too_old: bool| Retiring {
             client_id: client_id.to_string(),
-            operator: Some("gabriele".to_string()),
+            operator: Some("operator-one".to_string()),
             last_sync_at: Some("2026-10-05T10:00:03+02:00".to_string()),
             brainmaker_version: Some(version.to_string()),
             platform: Some("darwin-arm64".to_string()),
@@ -467,12 +472,15 @@ mod tests {
         let text = retire_question(&plan, removal::Outbox::Keep);
         assert!(
             text.contains(
-                "  - brainmaker-sync-a  gabriele  last sync 2026-10-05T10:00:03+02:00  version \
+                "  - brainmaker-sync-a  operator-one  last sync 2026-10-05T10:00:03+02:00  version \
                  0.1.10  darwin-arm64\n"
             ),
             "{text}"
         );
-        assert!(text.contains("  - brainmaker-sync-c  gabriele"), "{text}");
+        assert!(
+            text.contains("  - brainmaker-sync-c  operator-one"),
+            "{text}"
+        );
         assert!(text.contains("The outbox on that machine stays"), "{text}");
         assert!(text.contains("never restored"), "{text}");
         assert!(!text.contains("older than"), "{text}");

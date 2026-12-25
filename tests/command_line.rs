@@ -816,7 +816,7 @@ fn a_failed_admin_command_prints_what_it_printed_before() {
 
 #[test]
 fn an_admin_command_for_one_client_prints_what_it_printed_before() {
-    const FLEET: &str = r#"{"generated_at":"2026-10-01T10:00:00+02:00","bundle":{},"clients":[{"client_id":"abc","operator":"gabriele","retired":false,"notes_pushed_total":0,"notes_pushed_7d":0}]}"#;
+    const FLEET: &str = r#"{"generated_at":"2026-10-01T10:00:00+02:00","bundle":{},"clients":[{"client_id":"abc","operator":"operator-one","retired":false,"notes_pushed_total":0,"notes_pushed_7d":0}]}"#;
 
     // The fleet view answers, and the route of the one client does not.
     let client = |args: &[&str], key: Option<&str>| {
@@ -845,7 +845,7 @@ fn an_admin_command_for_one_client_prints_what_it_printed_before() {
         ),
         (
             "syncs that are not there",
-            client(&["admin", "syncs", "gabriele"], None),
+            client(&["admin", "syncs", "operator-one"], None),
         ),
         (
             "diagnose of an unknown client",
@@ -857,23 +857,23 @@ fn an_admin_command_for_one_client_prints_what_it_printed_before() {
         ),
         (
             "diagnose that is not there",
-            client(&["admin", "diagnose", "gabriele"], None),
+            client(&["admin", "diagnose", "operator-one"], None),
         ),
         (
             "retire without a key",
-            client(&["admin", "retire", "gabriele", "--yes"], None),
+            client(&["admin", "retire", "operator-one", "--yes"], None),
         ),
         (
             "retire with a key of other letters",
-            client(&["admin", "retire", "gabriele", "--yes"], Some("zz")),
+            client(&["admin", "retire", "operator-one", "--yes"], Some("zz")),
         ),
         (
             "retire with a key of odd length",
-            client(&["admin", "retire", "gabriele", "--yes"], Some("abc")),
+            client(&["admin", "retire", "operator-one", "--yes"], Some("abc")),
         ),
         (
             "retire with a key of another kind",
-            client(&["admin", "retire", "gabriele", "--yes"], Some("abcd")),
+            client(&["admin", "retire", "operator-one", "--yes"], Some("abcd")),
         ),
     ]);
 }
