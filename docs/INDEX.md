@@ -26,7 +26,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 ## Manual pages
 
 - [brainmaker(1)](man/brainmaker.md) (`man`, verified 2026-12-25): commands,
-  options, `admin` subcommands, outputs, LaunchAgent behavior, environment
+  options, `admin` subcommands, outputs, the `status --json` contract, LaunchAgent behavior, environment
   variables, files, and exit status.
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-25):
   Ed25519 key generation, software manifest and content release signing,
@@ -57,8 +57,9 @@ Every file under `docs/` carries TOML frontmatter validated by
   (`reference`, verified 2026-12-20): unbuilt 2026-09-29 proposal for systemd
   and Windows scheduled agents.
 - [Design: machine-readable status, agent health, and bounded log](design/status-and-agent-health.md)
-  (`reference`, verified 2026-12-25): partly built 2026-09-29 proposal for
-  `status --json`, agent health reporting, and bounded `agent.log`.
+  (`reference`, verified 2026-12-25): partly built 2026-09-29 proposal.
+  `status --json` and the bounded `agent.log` are built; the lock fields and
+  agent health reporting are not.
 
 ## Companion files outside `docs/`
 

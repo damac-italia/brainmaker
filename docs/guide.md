@@ -204,6 +204,19 @@ that the last `sync` wrote, the notes that wait and the notes that were
 rejected, the age of the last push that sent a note, and the age of the last
 diagnostic report that the server stored. It changes nothing.
 
+A script reads the same facts from one JSON document. This prints `up_to_date`
+on a machine that holds the latest content:
+
+```bash
+brainmaker status --json | jq -r .content.state
+```
+
+The command exits 0 also when the server cannot be reached, and the state is
+then `cannot_check`, so test the word and not the exit code. The document names
+no address and no operator. `--endpoints` adds the two URLs and the text of a
+failed check. [brainmaker(1)](man/brainmaker.md#status-json) lists every field
+and every word.
+
 ### Send the notes
 
 At the end of a session, the operator's Claude writes one note into

@@ -23,7 +23,7 @@ COMMANDS:
                    brainmaker from this machine instead; see REMOVAL ORDER.
     status        Print the installed hash, the latest hash, both software
                    versions, the operator, and the notes in the outbox. It
-                   changes nothing.
+                   changes nothing. With --json, print one JSON document.
     push           Send the notes in the outbox now
     admin          Collect the notes, read the fleet and its sync log, see
                    why a client sends no note, and retire the clients of a
@@ -50,6 +50,11 @@ OPTIONS:
     --check              With self-update, report the newer version and install
                          nothing
     --no-update-check    With sync, skip the software version check
+    --json               With status, print one JSON document on one line
+                         instead of the rows. It names no address and no
+                         operator.
+    --endpoints          With status --json, add the two addresses in use, and
+                         the reasons of a failed check, which name them
     -y, --yes            With uninstall and admin retire, do it without asking
                          first
     --config <PATH>      Import the provisioning file at PATH
@@ -273,8 +278,11 @@ pub enum Flag {
     /// `--keep-config`, leaving the provisioning file in place after import.
     KeepConfig,
     Quiet,
-    /// With `admin status`, `admin syncs`, and `admin diagnose`, print JSON.
+    /// With `status`, `admin status`, `admin syncs`, and `admin diagnose`,
+    /// print JSON.
     Json,
+    /// With `status --json`, add the addresses and the reasons that name them.
+    Endpoints,
     /// With `admin retire`, the order also removes the outbox.
     RemoveOutbox,
 }
@@ -371,6 +379,8 @@ pub enum CliError {
     Target { command: &'static str },
     #[error("{flag} has no effect with uninstall, which loads no settings")]
     SettingsWithUninstall { flag: &'static str },
+    #[error("--endpoints needs --json")]
+    EndpointsWithoutJson,
     #[error("{flag} has no effect with {command}; run brainmaker --help")]
     NoEffect {
         flag: &'static str,
@@ -456,6 +466,9 @@ fn parse_option(
         }
         "--json" => {
             args.flags.insert(Flag::Json);
+        }
+        "--endpoints" => {
+            args.flags.insert(Flag::Endpoints);
         }
         "--remove-outbox" => {
             args.flags.insert(Flag::RemoveOutbox);
@@ -641,12 +654,13 @@ fn check_options(args: &Args) -> Result<(), CliError> {
         AdminRetire,
     ];
 
-    let given: [(&'static str, bool, &[Command]); 14] = [
+    let given: [(&'static str, bool, &[Command]); 15] = [
         (
             "--json",
             args.has(Flag::Json),
-            &[AdminStatus, AdminSyncs, AdminDiagnose],
+            &[Status, AdminStatus, AdminSyncs, AdminDiagnose],
         ),
+        ("--endpoints", args.has(Flag::Endpoints), &[Status]),
         (
             "--limit",
             args.limit.is_some(),
@@ -696,6 +710,9 @@ fn check_options(args: &Args) -> Result<(), CliError> {
                 command: name_of(args.command),
             });
         }
+    }
+    if args.has(Flag::Endpoints) && !args.has(Flag::Json) {
+        return Err(CliError::EndpointsWithoutJson);
     }
     Ok(())
 }
@@ -752,6 +769,40 @@ mod tests {
         assert!(args.has(Flag::Quiet));
         assert_eq!(args.dir, Some(PathBuf::from("/tmp/root")));
         assert_eq!(args.url.as_deref(), Some("https://x/y"));
+    }
+
+    #[test]
+    fn parses_the_json_flags() {
+        let args = run(&["status", "--json"]);
+        assert_eq!(args.command, Command::Status);
+        assert!(args.has(Flag::Json));
+        assert!(!args.has(Flag::Endpoints));
+
+        let args = run(&["status", "--endpoints", "--json", "--quiet"]);
+        assert!(args.has(Flag::Json) && args.has(Flag::Endpoints));
+    }
+
+    #[test]
+    fn refuses_json_with_another_command() {
+        let error = parse(["sync", "--json"]).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "--json has no effect with sync; run brainmaker --help"
+        );
+        // The admin commands print other documents, which hold no address.
+        let error = parse(["admin", "status", "--json", "--endpoints"])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "--endpoints has no effect with admin status; run brainmaker --help"
+        );
+    }
+
+    #[test]
+    fn refuses_endpoints_without_json() {
+        let error = parse(["status", "--endpoints"]).unwrap_err().to_string();
+        assert_eq!(error, "--endpoints needs --json");
     }
 
     #[test]
@@ -942,10 +993,7 @@ mod tests {
     #[test]
     fn an_admin_option_fails_where_it_has_no_effect() {
         for (items, needle) in [
-            (
-                &["status", "--json"][..],
-                "--json has no effect with status",
-            ),
+            (&["push", "--json"][..], "--json has no effect with push"),
             (
                 &["admin", "pull-outbox", "x", "--json"][..],
                 "--json has no effect with admin pull-outbox",

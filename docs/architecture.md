@@ -59,7 +59,8 @@ A second binary, `brainmaker-sign`, builds only under the `sign` feature and nev
 | `commands::output` | The one place that writes to standard output and standard error: a line that cannot be written is dropped, a document that cannot be written is an error, except on a closed pipe, and a question that cannot be written is always an error. |
 | `commands::push` | The `push` command: sends the notes in the outbox to the server now. |
 | `commands::self_update` | The `self-update` command: checks the software manifest and replaces this build. |
-| `commands::status` | The `status` command and the lines it prints about this machine. |
+| `commands::status` | The `status` command: collects one snapshot of this machine, decides the state of the content, and prints the snapshot as lines or as a document. |
+| `commands::status::document` | The JSON document of `status --json`: its fields, its words, and what only `--endpoints` adds. |
 | `commands::sync` | The `sync` command: takes the shared lock on `.session.lock` over the content step, the skill step (`skills_step`), and the outbox steps, releases it before the diagnostic report and the software check, and handles removal orders. |
 | `commands::uninstall` | The `uninstall` command: removes brainmaker from this machine. |
 | `config::credentials` | What the client-credentials grant needs (`Credentials`), and the checks on each value (`CredentialError`). |
@@ -240,7 +241,7 @@ A missing or corrupt file reads as no report, so the next `sync` sends one. `sta
 
 ### Settings source
 
-`Config::load` records where this run's settings came from, and `status` prints it.
+`Config::load` records where this run's settings came from, and `status` prints it. The JSON document calls the three sources `imported`, `sealed_store`, and `environment`.
 
 | Source | Meaning |
 |---|---|

@@ -490,11 +490,6 @@ impl Config {
             None => "absent".to_string(),
         }
     }
-
-    /// The token endpoint in use, or `<none>`.
-    pub fn token_url_summary(&self) -> String {
-        self.token_url().unwrap_or_else(|| "<none>".to_string())
-    }
 }
 
 #[cfg(not(test))]

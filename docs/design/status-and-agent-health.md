@@ -9,8 +9,13 @@ related = ["../INDEX.md", "scheduled-agent.md", "../architecture.md", "../guide.
 # Design: a machine-readable status, the health of the agent, and a bounded log
 
 Status: proposal, with every decision answered on 2026-09-29. The run locks and the content
-sequence that it names as prerequisites, and the `binding` row of `status`, are built; build step 4,
-the log cut, is built in the next release. The rest is not built.
+sequence that it names as prerequisites, and the `binding` row of `status`, are built. Three build
+steps are built in the next release: step 1, the two flags; step 2, one snapshot with two printers; and
+step 4, the log cut. Of step 5, the JSON fields of plans 009 and 013 are built with step 2.
+
+Not built: the fields `locks.*` and `agent.*`, the text rows `updated`, `sequence`, `lock`, `agent`, and
+`agent run`, and the changes to the script of the agent. [brainmaker(1)](../man/brainmaker.md#status-json)
+owns the contract of the JSON as it ships.
 
 Since version 0.1.6, a LaunchAgent installs signed builds every hour with no person present. Three gaps
 make that agent hard to watch.
@@ -114,7 +119,8 @@ error. `--quiet` still silences it.
 
 ### 2. The fields
 
-**Answer.** The table holds every field. Six rules shape it.
+**Answer.** The first table holds every field that is built, and the second one the fields that are not.
+Six rules shape them.
 
 1. A name is snake_case. A group of related fields is an object.
 2. A time is a number of seconds since the Unix epoch. Its name ends in `_unix`.
@@ -144,16 +150,17 @@ rows, have fields too.
 | `token_url` | string | `token url` | absent without `--endpoints`. `null` when no credential is set |
 | `auth.kind` | word | `auth` | never |
 | `key_class` | word | `key` | never |
-| `binding.kind` | word | `binding` (plan 013) | absent on a build before plan 013 |
-| `binding.weak` | boolean | `binding` (plan 013), the word `weak` | absent on a build before plan 013 |
+| `binding.kind` | word | `binding` | never |
+| `binding.weak` | boolean | `binding`, the word `weak` | never |
 | `signing.software_keys` | integer | `signing` | never |
 | `signing.content_keys` | integer | `signing` | never |
+| `signing.removal_keys` | integer | `signing` | never |
 | `content.installed_hash` | string | `installed` | never. `null` when nothing is installed, or when `state.json` is missing or damaged |
-| `content.installed_at_unix` | integer | `updated` (new row) | never. `null` when nothing is installed |
-| `content.sequence` | integer | `sequence` (plan 009) | absent before plan 009. `null` when `state.json` holds none |
+| `content.installed_at_unix` | integer | `updated` (new row, not built) | never. `null` when nothing is installed |
+| `content.sequence` | integer | `sequence` (new row, not built) | never. `null` when `state.json` holds none |
 | `content.present` | boolean | `present` | never |
-| `content.latest_hash` | string | `latest` | never. `null` when the server gives no usable release |
-| `content.latest_sequence` | integer | none | absent before plan 009. `null` when the release has none, or the server gives none |
+| `content.latest_hash` | string | `latest` | never. `null` when the server gives no usable release, or gives a removal order |
+| `content.latest_sequence` | integer | none | never. `null` when the release has none, or the server gives none |
 | `content.state` | word | `state` | never |
 | `content.state_reason` | string | `state`, the text after `cannot check:` | absent without `--endpoints`. `null` unless the state is `cannot_check` |
 | `software.version` | string | `software` | never |
@@ -161,6 +168,16 @@ rows, have fields too.
 | `software.published_version` | string | `published` | never. `null` when the manifest is not usable |
 | `software.update` | word | `update` | never |
 | `software.update_reason` | string | `update`, the text after `cannot check:` | absent without `--endpoints`. `null` unless the update is `cannot_check` |
+| `outbox.operator_named` | boolean | `operator`, without the name | never |
+| `outbox.waiting` | integer | `outbox` | never |
+| `outbox.rejected` | integer | `outbox` | never |
+| `outbox.last_push_at_unix` | integer | `pushed` | never. `null` when no push sent a note |
+| `outbox.last_report_at_unix` | integer | `reported` | never. `null` when the server stored no report |
+
+The fields that are not built:
+
+| Field | Type | Text row | Absent, or `null` |
+|---|---|---|---|
 | `locks.install` | word | `lock` (plan 003) | absent before plan 003 |
 | `locks.update` | word | `lock` (plan 003) | absent before plan 003 |
 | `agent.kind` | word | `agent` | never |
@@ -170,12 +187,14 @@ rows, have fields too.
 | `agent.last_run.at_unix` | integer | `agent run` | never inside the object |
 | `agent.last_run.error_logged` | boolean | `agent run` | never inside the object |
 
-**Details that the JSON leaves out on purpose.** Three details of the text rows have no field.
+**Details that the JSON leaves out on purpose.** Four details of the text rows have no field.
 
 - The two lengths and the scope in the `auth` row (D-1).
 - The command in `update    available; run <command>`. A script knows its own program.
 - The platform list in `update    not built for this platform; the manifest offers ...`. The word
   `not_built_for_platform` carries the fact.
+- The name in the `operator` row. A document travels further than a terminal, so `outbox.operator_named`
+  says only whether the name is known.
 
 One rule decides these cases: when in doubt, leave the field out. A later release can add a field. No
 release can remove one (point 6).
@@ -211,14 +230,15 @@ Not verified (V-1). That the probe reads `held` on Linux and on Windows. To veri
 2^53 (9,007,199,254,740,991) loses digits in a reader that uses floating point, such as JavaScript. The
 signer writes the time of signing, which stays far below that limit in seconds and in milliseconds.
 
-Not verified (V-2). The unit that plan 009 picks. If it can pass 2^53, for example nanoseconds, the two
-sequence fields become strings. To verify: read plan 009 before the build.
+Verified in the build (V-2). `brainmaker-sign` writes the time of signing in seconds, so the two sequence
+fields are numbers.
 
 ### 3. Values that are words
 
 **Answer.** The rows `state` and `update` each hold a fixed meaning and, sometimes, a free text. The JSON
 splits each row into a word in one field, and the free text in a second field. Only `--endpoints` adds the
 second field (point 5). The table lists every word.
+The fields `locks.*` and `agent.*` are not built.
 
 | Field | Word | Meaning |
 |---|---|---|
@@ -229,14 +249,15 @@ second field (point 5). The table lists every word.
 | | `client_credentials` | The client-credentials grant is set |
 | `key_class` | `release` | The binary carries the release key |
 | | `development` | The binary carries the published development key |
-| `binding.kind` | `machine_identifier` | The sealed store is bound to the machine identifier (plan 013) |
+| `binding.kind` | `machine_identifier` | The sealed store is bound to the machine identifier |
 | | `home_directory_path` | The store is bound to the home directory path. `binding.weak` is true |
 | | `none` | The store is bound to nothing. `binding.weak` is true |
 | `content.state` | `up_to_date` | The installed hash equals the latest hash, and `content/` is a directory |
 | | `stale` | The installed hash differs from the latest hash, or the two match and `content/` is missing. `content.present` tells which |
 | | `not_installed` | No hash is installed |
 | | `cannot_check` | The server gave no release that a key accepts. The cause can be the network, an HTTP status, or a failed signature |
-| | `not_newer` | Plan 009 only. The release has no higher sequence than the installed one, so `sync` refuses it |
+| | `not_newer` | The release has another hash and no higher sequence than the installed one, so `sync` refuses it. The text row prints `stale` |
+| | `removal_ordered` | The server answered with a removal order that this client trusts. The next `sync` removes brainmaker |
 | `software.update` | `none` | No newer build is published |
 | | `available` | A newer build exists for this platform |
 | | `not_built_for_platform` | A newer version exists, and the manifest has no build for this platform |
@@ -344,8 +365,9 @@ document, even when every check fails. A monitor reads the fields, and not the e
 
 ### 8. Example
 
-A macOS machine that is current, with plans 003, 009, and 013 in the tree. The program prints the
-document on one line. The example adds line breaks and indentation.
+A macOS machine that is current, once every build step is in the tree. The objects `locks` and `agent` are
+not built, and [brainmaker(1)](../man/brainmaker.md#status-json) shows the document that ships. The program
+prints it on one line. The example adds line breaks and indentation.
 
 ```json
 {
@@ -367,7 +389,8 @@ document on one line. The example adds line breaks and indentation.
   },
   "signing": {
     "software_keys": 1,
-    "content_keys": 1
+    "content_keys": 1,
+    "removal_keys": 1
   },
   "content": {
     "installed_hash": "a1b2c3d4",
@@ -383,6 +406,13 @@ document on one line. The example adds line breaks and indentation.
     "platform": "darwin-arm64",
     "published_version": "0.1.6",
     "update": "none"
+  },
+  "outbox": {
+    "operator_named": true,
+    "waiting": 2,
+    "rejected": 1,
+    "last_push_at_unix": 1790510400,
+    "last_report_at_unix": 1790681400
   },
   "locks": {
     "install": "free",
@@ -863,11 +893,11 @@ The steps run in order. The step that breaks nobody comes first. Each step names
 and the test that proves it. A field that comes with a plan that is not in the tree yet stays out until
 that plan lands.
 
-1. **The parser.** In `src/cli.rs`, add `json` and `endpoints` to `Args`. Parse `--json` and `--endpoints`.
+1. **The parser (built in the next release).** In `src/cli.rs`, add `json` and `endpoints` to `Args`. Parse `--json` and `--endpoints`.
    Add both to `check_options` (`--json` and `--endpoints` apply to `status`). Refuse `--endpoints` without
    `--json`. Add both to the help text. Proof: `parses_the_json_flags`, `refuses_json_with_another_command`,
    `refuses_endpoints_without_json`. The test `the_help_text_names_no_endpoint` still passes.
-2. **One snapshot, two printers.** In `src/commands/status.rs`, make `status` collect one `Snapshot` and
+2. **One snapshot, two printers (built in the next release).** In `src/commands/status.rs`, make `status` collect one `Snapshot` and
    print it as text or as JSON. A new module can hold the type, but only the command prints (rule 3).
    The text rows stay as they are. With `--json`, `run` builds a `log` that prints to standard
    error. This step holds only the facts of today. Proof:
@@ -895,8 +925,9 @@ that plan lands.
    - Plan 003: `locks.install` and `locks.update`. In `src/lock.rs`, add `peek`, which opens for reading
      and asks for a shared lock. Proof: `peek_reports_a_held_lock`, `peek_reports_a_free_lock`, and
      `peek_creates_no_file`.
-   - Plan 009: `content.sequence` and `content.latest_sequence`, and the word `not_newer` if D-2 stands.
-   - Plan 013: `binding.kind` and `binding.weak`.
+   - Plan 009 (JSON built, with step 2): `content.sequence` and `content.latest_sequence`, and the word
+     `not_newer`. The text row `sequence` is not built.
+   - Plan 013 (built): `binding.kind` and `binding.weak`.
    - Proof for the last two: extend `the_json_matches_the_contract` and `the_text_rows_stay_as_they_are`.
 6. **The script.** After the maintainer answers D-5 and D-6, change `render` in `src/schedule.rs` once, for
    every reason together. Say in the notes of the release that each machine reads `stale` until `link`
@@ -964,7 +995,6 @@ Each row is an answer that this document does not confirm.
 | ID | What is not verified | How to verify |
 |---|---|---|
 | V-1 | That the lock probe reads `held` on Linux and on Windows | Run `peek_reports_a_held_lock` in the CI job of each system |
-| V-2 | The unit and the range of the plan 009 sequence, and so whether a JSON number can hold it | Read plan 009. A value above 2^53 needs a string |
 | V-3 | That `launchctl print gui/<uid>/<label>` exits non-zero for a service that is not loaded, on every supported macOS version | Run it with an absent label on the oldest macOS version that the fleet runs |
 | V-4 | That the owner of the home directory is the uid of the account that runs `status` | Run `sudo brainmaker status`, and compare with `id -u` |
 | V-5 | The `loaded` checks for Linux and for Windows | Follow L-5 and W-7 of scheduled-agent.md, and the rows for the other checks |

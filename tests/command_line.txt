@@ -30,6 +30,10 @@ err error: --limit takes a whole number from 1 to 1000, got "0"
 exit 1
 err error: --force has no effect with status; run brainmaker --help
 
+== endpoints without json
+exit 1
+err error: --endpoints needs --json
+
 == settings with uninstall
 exit 1
 err error: --url has no effect with uninstall, which loads no settings
