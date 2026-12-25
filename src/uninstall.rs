@@ -699,8 +699,8 @@ mod tests {
         write(&root.join(".outbox.lock"), b"");
         write(&root.join(".admin.lock"), b"");
         write(&root.join(".session.lock"), b"");
-        write(&root.join("operator"), b"gabriele\n");
-        write(&root.join("operator.tmp"), b"gabriele\n");
+        write(&root.join("operator"), b"operator-one\n");
+        write(&root.join("operator.tmp"), b"operator-one\n");
         write(&root.join("push.json"), b"{}\n");
         write(&root.join("push.json.tmp"), b"{}\n");
         // The run log, the record of the diagnostic report, and its lock.
@@ -751,7 +751,7 @@ mod tests {
         );
         let sent = layout.sent_dir().join("2026-09").join("2026-09-28-c.md");
         write(&sent, b"sent\n");
-        write(&layout.operator_file(), b"gabriele\n");
+        write(&layout.operator_file(), b"operator-one\n");
         write(&layout.push_state_file(), b"{}\n");
 
         let lines = RefCell::new(Vec::new());

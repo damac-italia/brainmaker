@@ -141,9 +141,9 @@ mod tests {
             Route::get(
                 "/admin/clients",
                 fleet_body(&[
-                    client("brainmaker-sync-a", Some("gabriele"), false, None),
-                    client("brainmaker-sync-b", Some("gabriele"), true, None),
-                    client("brainmaker-sync-c", Some("anna"), false, None),
+                    client("brainmaker-sync-a", Some("operator-one"), false, None),
+                    client("brainmaker-sync-b", Some("operator-one"), true, None),
+                    client("brainmaker-sync-c", Some("operator-two"), false, None),
                 ]),
             ),
             Route::get(
@@ -166,7 +166,7 @@ mod tests {
         let dir = temp_dir("admin-syncs");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
 
-        let rows = syncs(&config, &Selector::Operator("gabriele".into()), 3).unwrap();
+        let rows = syncs(&config, &Selector::Operator("operator-one".into()), 3).unwrap();
 
         let order: Vec<(&str, i64)> = rows
             .iter()

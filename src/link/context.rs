@@ -515,7 +515,7 @@ mod tests {
         let base = temp_dir("context-outbox");
         let config = Config::for_test(&base, "http://127.0.0.1:9");
         write(&config.content_dir().join("CLAUDE.md"), "# Briefing\n");
-        write(&config.operator_file(), "gabriele\n");
+        write(&config.operator_file(), "operator-one\n");
         write(&config.outbox_dir().join("2026-09-30-a.md"), "note");
         write(&config.rejected_dir().join("2026-09-29-b.md"), "note");
 
@@ -525,7 +525,7 @@ mod tests {
             .unwrap();
 
         assert!(text.contains("# Briefing"), "{text}");
-        assert!(text.contains("The operator is `gabriele`"), "{text}");
+        assert!(text.contains("The operator is `operator-one`"), "{text}");
         assert!(
             text.contains(&config.outbox_dir().display().to_string()),
             "{text}"
@@ -564,12 +564,12 @@ mod tests {
         let config = Config::for_test(&base, "http://127.0.0.1:9");
         write(&config.content_dir().join("CLAUDE.md"), "# Briefing\n");
         // A file that someone edited into another shape names nobody.
-        write(&config.operator_file(), "Gabriele Rossi\n");
+        write(&config.operator_file(), "Operator One\n");
 
         let context = session_context(&config).unwrap();
 
         assert!(context.contains("named no operator"), "{context}");
-        assert!(!context.contains("Gabriele Rossi"), "{context}");
+        assert!(!context.contains("Operator One"), "{context}");
         fs::remove_dir_all(&base).ok();
     }
 
@@ -577,7 +577,7 @@ mod tests {
     fn a_session_with_no_content_gets_no_context_at_all() {
         let base = temp_dir("context-empty");
         let config = Config::for_test(&base, "http://127.0.0.1:9");
-        write(&config.operator_file(), "gabriele\n");
+        write(&config.operator_file(), "operator-one\n");
         assert_eq!(session_context(&config).unwrap(), "{}");
         fs::remove_dir_all(&base).ok();
     }

@@ -308,13 +308,13 @@ mod tests {
                 fleet_body(&[
                     client(
                         "brainmaker-sync-a",
-                        Some("gabriele"),
+                        Some("operator-one"),
                         false,
                         Some("2026-10-05T10:00:03+02:00"),
                     ),
                     client(
                         "brainmaker-sync-b",
-                        Some("gabriele"),
+                        Some("operator-one"),
                         true,
                         Some("2026-10-06T12:05:00+02:00"),
                     ),
@@ -336,7 +336,7 @@ mod tests {
         let dir = temp_dir("admin-diagnose-removal");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
 
-        let diagnoses = diagnose(&config, &Selector::Operator("gabriele".into()), 5).unwrap();
+        let diagnoses = diagnose(&config, &Selector::Operator("operator-one".into()), 5).unwrap();
 
         // The client that is not retired costs no request for a removal.
         let asked: Vec<String> = server.received().into_iter().map(|r| r.path).collect();
@@ -350,7 +350,7 @@ mod tests {
         );
         assert!(diagnoses[0].removal.is_none());
         let lines = diagnosis_lines(&diagnoses[1]);
-        assert_eq!(lines[0], "gabriele  brainmaker-sync-b  retired");
+        assert_eq!(lines[0], "operator-one  brainmaker-sync-b  retired");
         assert_eq!(
             lines[2],
             "  removal   ordered 2026-10-06T12:00:00+02:00  outbox keep  served \
@@ -431,7 +431,7 @@ mod tests {
         ];
         let mut first = client(
             "brainmaker-sync-a",
-            Some("gabriele"),
+            Some("operator-one"),
             false,
             Some("2026-10-05T10:00:03+02:00"),
         );
@@ -439,7 +439,7 @@ mod tests {
         first["notes_pushed_total"] = json!(0);
         let mut second = client(
             "brainmaker-sync-b",
-            Some("gabriele"),
+            Some("operator-one"),
             true,
             Some("2026-09-01T10:00:03+02:00"),
         );
@@ -451,7 +451,7 @@ mod tests {
                 fleet_body(&[
                     first,
                     second,
-                    client("brainmaker-sync-c", Some("anna"), false, None),
+                    client("brainmaker-sync-c", Some("operator-two"), false, None),
                 ]),
             ),
             Route::get(
@@ -477,7 +477,7 @@ mod tests {
     fn diagnose_reads_every_client_of_an_operator_and_prints_what_it_found() {
         let (server, dir, config) = diagnose_operator_fixture();
 
-        let diagnoses = diagnose(&config, &Selector::Operator("gabriele".into()), 20).unwrap();
+        let diagnoses = diagnose(&config, &Selector::Operator("operator-one".into()), 20).unwrap();
 
         assert_eq!(diagnoses.len(), 2);
         let received = server.received();
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(
             diagnosis_lines(&diagnoses[0]),
             [
-                "gabriele  brainmaker-sync-a".to_string(),
+                "operator-one  brainmaker-sync-a".to_string(),
                 format!(
                     "  server    last sync 2026-10-05T10:00:03+02:00  version {version}  notes \
                      stored 0"
@@ -525,7 +525,7 @@ mod tests {
             ]
         );
         let lines = diagnosis_lines(&diagnoses[1]);
-        assert_eq!(lines[0], "gabriele  brainmaker-sync-b  retired");
+        assert_eq!(lines[0], "operator-one  brainmaker-sync-b  retired");
         assert_eq!(
             lines[1],
             "  server    last sync 2026-09-01T10:00:03+02:00  version 0.1.7  notes stored 2"
@@ -556,7 +556,7 @@ mod tests {
             Route::get(
                 "/admin/clients",
                 fleet_body(&[
-                    client("brainmaker-sync-a", Some("gabriele"), false, None),
+                    client("brainmaker-sync-a", Some("operator-one"), false, None),
                     client("brainmaker-sync-old", None, false, None),
                 ]),
             ),
@@ -606,14 +606,14 @@ mod tests {
         // server older than this route does.
         let server = fleet_server(fleet_body(&[client(
             "brainmaker-sync-a",
-            Some("gabriele"),
+            Some("operator-one"),
             false,
             None,
         )]));
         let dir = temp_dir("admin-diagnose-old-server");
         let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
 
-        let error = diagnose(&config, &Selector::Operator("gabriele".into()), 20).unwrap_err();
+        let error = diagnose(&config, &Selector::Operator("operator-one".into()), 20).unwrap_err();
 
         let text = crate::cause::chain(&error);
         assert!(text.contains("older than the diagnostics route"), "{text}");
@@ -671,7 +671,7 @@ mod tests {
                 Route::token("outbox:read", r#"{"access_token":"r"}"#),
                 Route::get(
                     "/admin/clients",
-                    fleet_body(&[client(a, Some("gabriele"), false, None)]),
+                    fleet_body(&[client(a, Some("operator-one"), false, None)]),
                 ),
                 Route::get(
                     "/admin/clients/brainmaker-sync-a/diagnostics?limit=1000",

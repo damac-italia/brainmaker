@@ -579,7 +579,7 @@ mod tests {
 
     fn stored(received_at: &str) -> String {
         format!(
-            r#"{{"id":"5b1c","sha256":"ab","operator":"gabriele","received_at":"{received_at}","duplicate":false}}"#
+            r#"{{"id":"5b1c","sha256":"ab","operator":"operator-one","received_at":"{received_at}","duplicate":false}}"#
         )
     }
 

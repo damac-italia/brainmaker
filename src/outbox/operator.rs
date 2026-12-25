@@ -70,7 +70,7 @@ mod tests {
             Route::token("sync", r#"{"access_token":"s"}"#),
             Route::get(
                 "/whoami",
-                r#"{"client_id":"c","operator":"gabriele","display_name":"G"}"#,
+                r#"{"client_id":"c","operator":"operator-one","display_name":"O"}"#,
             )
             .then(
                 200,
@@ -81,13 +81,13 @@ mod tests {
 
         assert_eq!(
             update_operator(&config).unwrap(),
-            Operator::Named("gabriele".into())
+            Operator::Named("operator-one".into())
         );
         assert_eq!(
             fs::read_to_string(config.operator_file()).unwrap(),
-            "gabriele\n"
+            "operator-one\n"
         );
-        assert_eq!(read_operator(&config).as_deref(), Some("gabriele"));
+        assert_eq!(read_operator(&config).as_deref(), Some("operator-one"));
 
         assert_eq!(update_operator(&config).unwrap(), Operator::Unnamed);
         assert!(!config.operator_file().exists());
@@ -105,12 +105,12 @@ mod tests {
             let server =
                 Server::start(vec![Route::token("sync", r#"{"access_token":"s"}"#), route]);
             let (dir, config) = config_for(&server, "outbox-whoami-kept");
-            fs::write(config.operator_file(), "gabriele\n").unwrap();
+            fs::write(config.operator_file(), "operator-one\n").unwrap();
 
             assert!(update_operator(&config).is_err());
             assert_eq!(
                 fs::read_to_string(config.operator_file()).unwrap(),
-                "gabriele\n"
+                "operator-one\n"
             );
             fs::remove_dir_all(&dir).unwrap();
         }
@@ -120,7 +120,7 @@ mod tests {
     fn an_edited_operator_file_reads_as_no_name() {
         let dir = temp_dir("outbox-operator-edited");
         let config = Config::for_test(&dir, "http://127.0.0.1:9");
-        fs::write(config.operator_file(), "gabriele\nX-Other: 1\n").unwrap();
+        fs::write(config.operator_file(), "operator-one\nX-Other: 1\n").unwrap();
         assert_eq!(read_operator(&config), None);
         fs::remove_dir_all(&dir).unwrap();
     }

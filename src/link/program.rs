@@ -222,10 +222,10 @@ mod tests {
         // macOS stores a file name in decomposed form: `e`, then a combining
         // accent. The `{:?}` formatter wrote that accent as the text `\u{301}`,
         // which a shell does not read.
-        let quoted = shell_quote("/Users/rene\u{301}/root").unwrap();
+        let quoted = shell_quote("/Users/cafe\u{301}/root").unwrap();
         assert!(quoted.contains('\u{301}'), "{quoted}");
         assert!(!quoted.contains("\\u{"), "{quoted}");
-        assert_eq!(quoted, "\"/Users/rene\u{301}/root\"");
+        assert_eq!(quoted, "\"/Users/cafe\u{301}/root\"");
     }
 
     #[test]
@@ -250,7 +250,7 @@ mod tests {
             "/a`echo x`b",
             "/a\"b",
             "/a\\b",
-            "/rene\u{301}",
+            "/cafe\u{301}",
         ] {
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")

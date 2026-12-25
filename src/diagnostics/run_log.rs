@@ -306,7 +306,7 @@ mod tests {
             ),
             (
                 Err(SyncError::Busy {
-                    root: "/Users/gabriele/.brainmaker".into(),
+                    root: "/Users/you/.brainmaker".into(),
                 }),
                 "content.failed",
                 None,

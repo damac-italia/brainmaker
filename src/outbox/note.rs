@@ -313,7 +313,8 @@ mod tests {
             .reason;
         assert!(error.contains("closing"), "got {error}");
 
-        let crlf = "---\r\nkind: fact\r\ndomain: damac\r\nauthor: gabriele\r\n---\r\n\r\nBody\r\n";
+        let crlf =
+            "---\r\nkind: fact\r\ndomain: damac\r\nauthor: operator-one\r\n---\r\n\r\nBody\r\n";
         let n = check_note(crlf.as_bytes()).unwrap();
         assert_eq!(n.kind, "fact");
         assert_eq!(n.domain, "damac");
