@@ -16,7 +16,7 @@ Fifteen routes sit under `BRAINMAKER_API_BASE`. The token endpoint sits under `S
 
 `brainmaker` sends `Authorization: Bearer <token>` on every request under the base URL when a credential is configured, and sends the `User-Agent` `brainmaker/<version>` on every request. The token endpoint uses HTTP Basic authentication instead. Requests carry `Accept-Encoding: gzip`; the client expands gzip responses transparently and counts each response size cap against the decompressed bytes.
 
-Timeouts are 10 seconds to connect, 20 seconds total for a text request, 300 seconds total for a download, and 10 seconds total for the diagnostic report and for the removal report. The client follows at most 10 redirects and fails past that limit. It never resends `Authorization` on a redirected request.
+Timeouts are 10 seconds to connect, 20 seconds total for a text request, 300 seconds total for a download, and 10 seconds total for the diagnostic report and for the removal report. The client follows at most 10 redirects and fails past that limit. A request under the base URL that carries a body follows none, because a redirect can turn it into a `GET` without the body. The client then treats the `3xx` status as the answer. It never resends `Authorization` on a redirected request.
 
 Every response body has a size cap enforced while it is read; each route below names its cap and the behavior past it. Error bodies are read up to 4 KiB and error messages stop at 200 characters.
 
@@ -202,8 +202,8 @@ Receives one note, with an `outbox:write` token. `<name>` must match `^[0-9]{4}-
 
 | Status | The client |
 |---|---|
-| `201` | Moves the note to `sent/`. The body must carry `received_at`, ISO 8601, in the time zone of the server's report, such as `2026-09-29T18:12:40+02:00`. |
-| `200` | The same. The server already held these bytes. |
+| `201` | Moves the note to `sent/`. The body must carry `received_at`, ISO 8601, in the time zone of the server's report, such as `2026-09-29T18:12:40+02:00`. Without a `received_at` that starts with `YYYY-MM`, the client keeps the note and stops the run. |
+| `200` | The same, `received_at` included. The server already held these bytes. |
 | `400`, `413` | Moves the note to `rejected/`, with the reason from `{"error": "..."}` |
 | any other | Keeps the note, and stops the run |
 

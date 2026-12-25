@@ -208,9 +208,10 @@ When no note is ready, the run makes no request. Otherwise it asks for an `outbo
 
 | Answer | The note |
 |---|---|
-| `201`, `200` | Moves to `sent/<YYYY-MM>/`, where `YYYY-MM` is the first 7 characters of the `received_at` that the server returned. A value of another shape gives `sent/unknown/`. |
+| `201`, `200` | Moves to `sent/<YYYY-MM>/`, where `YYYY-MM` is the first 7 characters of the `received_at` that the server returned |
+| `201`, `200` without a `received_at` that starts with `YYYY-MM` | Stays, because nothing proves that the server holds it. The run prints a notice and stops. |
 | `400`, `413` | Moves to `rejected/`, with the server's reason |
-| `401`, `403`, `404`, `429`, `5xx`, another status, or no answer | Stays. The run prints a notice and stops. |
+| `401`, `403`, `404`, `429`, `5xx`, a redirect, another status, or no answer | Stays. The run prints a notice and stops. |
 | `invalid_scope` from the token endpoint | Every note stays. The run prints a notice and stops. |
 
 The server answers a note it already holds as a duplicate, so a run that was stopped half way loses nothing. A note that changed on disk while it was sent is not moved to `sent/` or `rejected/`; it stays in `outbox/` and waits for the next run. If one file cannot be moved out of `outbox/`, the run reports that error and goes on with the remaining notes. A run that sent at least one note writes `<root>/push.json` through a temporary file and a rename:
@@ -219,7 +220,7 @@ The server answers a note it already holds as a duplicate, so a run that was sto
 { "last_push_at_unix": 1790500000, "last_push_notes": 2 }
 ```
 
-A failed push in `sync` prints one `notice:` line to stderr, which `--quiet` hides, and never changes the exit code of `sync`. `push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
+A failed push in `sync` prints one `notice:` line to stderr, which `--quiet` hides, and never changes the exit code of `sync`. `push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or did not say when it received the note, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
 
 ### Operator file
 
@@ -573,7 +574,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 : The directory where the operator's Claude writes notes. It has mode 0700.
 
 `outbox/sent/<YYYY-MM>/`, `outbox/rejected/`
-: Sent notes, grouped by the month the server received them (`sent/unknown/` when the server's `received_at` has another shape), and rejected notes beside `<name>.reason.txt` files.
+: Sent notes, grouped by the month the server received them, and rejected notes beside `<name>.reason.txt` files. Version 0.1.12 and older also wrote `sent/unknown/`, for an answer without a usable `received_at`. The server may not hold a note in that folder.
 
 `operator`, `operator.tmp`
 : The operator name that the last `sync` received from `whoami`, and its temporary file.
@@ -639,7 +640,7 @@ A `sync` exits 1 when the server offers a release with another hash whose sequen
 
 The outbox steps of `sync` never change its exit code. A failure of `whoami` or of the push prints one `notice:` line to standard error, which `--quiet` hides, and the content result decides the code. A failed content step does not stop the outbox steps: they run first, and the content error is then returned.
 
-`push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
+`push` exits 1 when a note stays in the outbox because the issuer or the server did not take it, could not be reached, or did not say when it received the note, or because a file could not be moved out of the outbox. It exits 0 when every ready note was sent, rejected, or left waiting after a change, when no note waits, and when another run holds the push lock.
 
 The diagnostic report never changes an exit code, and a report that fails prints nothing, with or without `--quiet`. A report that the server stored prints one line, which `--quiet` hides. A run that received no `sync` token makes no request for it, so a machine that is offline waits no longer than before.
 
