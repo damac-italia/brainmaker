@@ -738,9 +738,14 @@ Steps:
 6. `admin::retire` parses the answer as the removal of that client, with the
    checks that `admin diagnose` applies, and fails when it holds no order. The run stops at the
    first client that the server refuses. The orders before it are stored, and the next run finds
-   them in step 2. After storing every target, if `--remove-outbox` was given and any
-   already-ordered client keeps its outbox, `commands::admin::admin_retire` returns
-   `CommandError::OutboxStays` and exits 1.
+   them in step 2. After storing every target, `commands::admin::admin_retire` logs the lines
+   of `RetirePlan::closing_lines`: one for each target whose last sync named a version older
+   than `0.1.10` (`FIRST_VERSION_WITH_REMOVAL`), saying that it keeps its content until it
+   updates and obeys at the first sync after that; then `Each client removes brainmaker at its
+   next sync. Read where each removal stands with admin diagnose.` when at least one target is
+   not too old, or `Read where each removal stands with admin diagnose.` alone when every
+   target is too old. If `--remove-outbox` was given and any already-ordered client keeps its
+   outbox, `commands::admin::admin_retire` returns `CommandError::OutboxStays` and exits 1.
 
 ### The client obeys
 
@@ -924,9 +929,10 @@ Steps of `admin diagnose`:
    about its removal, through `admin::removal_view::removal_of`. A `404` there reads as no
    order: a server older than this route answers `404` too.
 6. `admin::findings::findings`
-   computes each cause from the report and all returned run log lines: a client too old for push,
-   a missing hook, notes that broke a rule, notes that wait, entries in the outbox that are not
-   notes, and an outbox that never held a note. For a client with a removal order,
+   computes each cause from the report and all returned run log lines: a client that stopped
+   syncing, a client too old for push, a missing hook or one whose state could not be read,
+   notes that broke a rule, notes that wait, entries in the outbox that are not notes, and an
+   outbox that never held a note. For a client with a removal order,
    `admin::findings::removal_finding` says where the removal stands, and it is the one finding
    after the retirement. `admin::diagnose` then truncates `events` to the caller's `--limit` for
    output.
