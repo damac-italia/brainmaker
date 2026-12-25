@@ -12,13 +12,15 @@ use crate::link;
 use crate::lock;
 use crate::outbox;
 use crate::removal;
+use crate::schedule;
 use crate::selfupdate;
 use crate::sync;
 
 use super::CommandError;
 
-/// `sync`: the content step, then the skills step, then the outbox steps,
-/// then the diagnostic report, then the software check.
+/// `sync`: cuts a log past its cap, then the content step, then the skills
+/// step, then the outbox steps, then the diagnostic report, then the software
+/// check.
 ///
 /// The content result waits until the outbox steps and the report ran,
 /// because a failed content step does not stop them. It is returned after
@@ -31,6 +33,9 @@ pub(crate) fn sync_command(
     args: &Args,
     log: &dyn Fn(&str),
 ) -> Result<(), CommandError> {
+    // Every `sync` cuts the log, because the hourly agent has no other step
+    // that could.
+    schedule::cut_log(config.root());
     let mut run = diagnostics::Run::new(diagnostics::Command::Sync);
     // `session-context` starts at the same moment and reads what this run
     // writes. An error here only costs that wait, so it is ignored.
@@ -293,6 +298,38 @@ mod tests {
             Route::get("/content/latest", signer.envelope(&payload.to_string())),
             Route::get("/content/a1b2c3d4.zip", archive),
         ]
+    }
+
+    #[test]
+    fn sync_cuts_a_log_that_passed_its_cap() {
+        use std::fmt::Write as _;
+
+        let signer = Signer::new();
+        signer.trust();
+        let server = Server::start(release(&signer));
+        let dir = temp_dir("main-sync-cuts-log");
+        let config = Config::for_test(&dir, &server.base());
+        let mut log = String::new();
+        let mut n = 0;
+        while log.len() <= 1024 * 1024 {
+            let _ = writeln!(log, "run {n:06} ok");
+            n += 1;
+        }
+        let path = schedule::log_path(config.root());
+        fs::create_dir_all(config.root()).unwrap();
+        fs::write(&path, log).unwrap();
+
+        sync_command(&config, &args(), &quiet).unwrap();
+
+        let cut = fs::read_to_string(&path).unwrap();
+        assert!(cut.len() <= 256 * 1024, "{} bytes", cut.len());
+        assert!(
+            cut.lines()
+                .next()
+                .is_some_and(|line| line.starts_with("run ") && line.ends_with(" ok")),
+            "the cut starts inside a line"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

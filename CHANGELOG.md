@@ -4,6 +4,7 @@ All notable changes to `brainmaker` are recorded here.
 
 ## Unreleased
 
+- `sync` now cuts `agent.log` in place at its start when it is over 1 MiB, keeping at most the last 256 KiB from the start of a line; a missing log, a symbolic link, or an error leaves the file as it is, and the cut prints nothing and changes no exit code.
 - `push` and the push step of `sync` now move a note to `sent/` only when the server's answer carries the `received_at` that proves it holds the note. Before, any answer with HTTP 200 or 201 counted, so the maintenance page of a proxy, direct or behind a redirect, filed every waiting note under `sent/unknown/` while the server held none of them. Without `received_at` the note now stays in `outbox/`, and the run stops and says why. A note, a report, or an admin request that carries a body no longer follows a redirect.
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
 

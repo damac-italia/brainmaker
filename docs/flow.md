@@ -151,12 +151,14 @@ file changes, so `content/` stays as it was.
 ```mermaid
 sequenceDiagram
     participant commands
+    participant schedule
     participant sync
     participant lock
     participant remote
     participant API
     participant archive
     participant state
+    commands->>schedule: cut_log(root)
     commands->>sync: sync(config, force, log)
     sync->>sync: restore_stranded()
     sync->>remote: latest_release(config, report headers)
@@ -188,55 +190,61 @@ sequenceDiagram
 
 Steps:
 
-1. `commands::sync::sync_command` takes the shared lock on `<root>/.session.lock`
+1. `commands::sync::sync_command` calls `schedule::cut_log` on `<root>/agent.log`
+   before any other step. When the log is a regular file longer than 1 MiB
+   (1,048,576 bytes), it cuts it in place to at most the last 256 KiB (262,144
+   bytes), from the start of a line. A missing log, a symbolic link, a length at
+   or under the cap, or any error leaves the file as it is, and the cut prints
+   nothing and changes no exit code.
+2. `commands::sync::sync_command` takes the shared lock on `<root>/.session.lock`
    through `lock::share` before the content step. `lock::share` creates the
    root directory and the lock file. `sync` tries the lock once, never waits,
    and ignores an error. Several `sync` runs can share the lock. The content
    step, `sync::sync`, also creates the root directory.
-2. `sync::sync` restores content that a stopped run left in `.trash/`, through
+3. `sync::sync` restores content that a stopped run left in `.trash/`, through
    `sync::restore_stranded`. It acts only when `content/` is missing, `.trash/` is a
-   directory, and the install lock is free at once. Step 7 tries again when it is not.
-3. `sync::sync` reads the signed content release, with the three headers that
+   directory, and the install lock is free at once. Step 8 tries again when it is not.
+4. `sync::sync` reads the signed content release, with the three headers that
    `outbox::report_headers` builds: the platform, the installed hash or `none`, and the
    count of notes that wait. `remote::latest_release` checks
    the Ed25519 signature against `signature::CONTENT_KEYS`, and runs `config::validate_hash` on the
    hash from the signed payload, so an out-of-range value fails before it reaches a URL or a path.
-4. `sync::sync` turns a failed request into `Unreachable` when `state.json` names
+5. `sync::sync` turns a failed request into `Unreachable` when `state.json` names
    a hash, `content/` is a directory, and `--force` was not given. With nothing installed, or with
    `--force`, the error is returned instead.
    A `410` answer with a removal order that this client trusts is no failure:
    `sync::sync` returns `Removal`, whatever is installed and whatever `--force`
    says, and `sync` removes nothing itself. [Removal order](#removal-order) describes the rest. An
    order that this client does not trust is a failed request like any other.
-5. `sync::sync` returns `UpToDate` when the local hash matches, `content/` is a
+6. `sync::sync` returns `UpToDate` when the local hash matches, `content/` is a
    directory, and `--force` was not given. No archive is downloaded.
-6. `sync::sync` applies the order rule of `sync::check_order` when
+7. `sync::sync` applies the order rule of `sync::check_order` when
    the offered hash differs from the installed hash and `--force` was not given. The run fails when
    the installed release has a sequence and the offered one is not higher, or has none.
-7. `sync::sync` takes the exclusive lock on `.lock`, and waits up to 30 seconds
+8. `sync::sync` takes the exclusive lock on `.lock`, and waits up to 30 seconds
    for another run to release it. When the lock is still held, `sync::sync`
    returns `Busy` if content is installed and `--force` was not given, and an error otherwise.
    With the lock held, `sync::restore_from_trash` renames `.trash/` to `content/` when
    `content/` is missing, because the run that held the lock may have been killed inside its swap.
    If that rename fails, `sync` returns the error and deletes nothing.
-8. `sync::sync` reads `state.json` again, because the run that held the lock may
+9. `sync::sync` reads `state.json` again, because the run that held the lock may
    have installed a release. It returns `UpToDate` when it installed this one, and
    applies the order rule again to the state as it stands now.
-9. `sync::sync` picks the sequence to record. A reinstall of the installed hash
+10. `sync::sync` picks the sequence to record. A reinstall of the installed hash
    keeps the higher of the installed and the offered sequence.
-10. `sync::install` clears `.staging`, `.trash`, and `.download.zip` left by a run
+11. `sync::install` clears `.staging`, `.trash`, and `.download.zip` left by a run
     that failed between steps. It clears `.trash` only when `content/` exists.
-11. `sync::install` streams the archive to `.download.zip`, stopping at 512 MiB.
-12. `sync::install` compares the byte count and the SHA-256 against the signed
+12. `sync::install` streams the archive to `.download.zip`, stopping at 512 MiB.
+13. `sync::install` compares the byte count and the SHA-256 against the signed
     release, before the extractor opens the file.
-13. `sync::install` extracts to `.staging`. Rejected entries are counted, not fatal;
+14. `sync::install` extracts to `.staging`. Rejected entries are counted, not fatal;
     the log line reads `Skipped N unsafe archive entries.`
-14. `sync::install` swaps the directories.
-15. `sync::clear_temporaries` removes the three temporary paths, on success and on
+15. `sync::install` swaps the directories.
+16. `sync::clear_temporaries` removes the three temporary paths, on success and on
     failure alike. It keeps `.trash` while `content/` is missing.
-16. `sync::install` writes `state.json` with the hash and the sequence, only after
+17. `sync::install` writes `state.json` with the hash and the sequence, only after
     the swap succeeded. The install lock is released when `sync::sync` returns.
-17. The shared lock on `.session.lock` stays held across the content step, the
+18. The shared lock on `.session.lock` stays held across the content step, the
     skills step, and the outbox steps. `commands::sync::sync_command` keeps the
     result of the content step. When it is `Removal`, it releases the lock and
     obeys the order, ending the run there. When it is `Updated` or
@@ -258,7 +266,7 @@ Steps:
     the shared lock, writes the lines of this run to the run log, and sends the
     diagnostic report when one is due, which [Diagnostic report](#diagnostic-report)
     describes. Only then does it return a content error.
-18. `commands::sync::sync_command` runs the software check unless `--no-update-check` was
+19. `commands::sync::sync_command` runs the software check unless `--no-update-check` was
     given.
 
 ### The swap and its rollback

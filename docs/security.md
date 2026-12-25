@@ -576,6 +576,7 @@ Treat synced content as known to every person who received it.
 | Answer to a note, `whoami` answer, and diagnostic report answer | 64 KiB |
 | One diagnostic report | 64 KiB, and 200 lines of the run log |
 | Run log on disk (`diagnostics.jsonl`) | 256 KiB; trimmed to newest 128 KiB past cap |
+| Agent log on disk (`agent.log`) | 1 MiB; cut in place at the start of `sync` to at most the last 256 KiB, from a line start |
 | One line of the run log | 512 bytes; longer lines are skipped |
 | Diagnostics and removal responses for one client (`admin diagnose`) | 4 MiB each |
 | `410` response carrying a removal order | 64 KiB |
@@ -590,8 +591,8 @@ Treat synced content as known to every person who received it.
 Every network and file cap reads one byte past the limit so oversized bodies
 fail rather than silently truncating. Response caps measure bytes after
 decompression. The constants are defined in the `config`, `provision`,
-`remote`, `diagnostics::report`, `diagnostics::run_log`, `admin`, and
-`admin::pull_outbox` modules.
+`remote`, `diagnostics::report`, `diagnostics::run_log`, `schedule`, `admin`,
+and `admin::pull_outbox` modules.
 
 The session context is an output, kept within 10,000 bytes because Claude
 Code moves a longer one to a file; it is shortened at a line end with a

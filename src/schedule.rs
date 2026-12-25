@@ -35,6 +35,7 @@
 //! syncs a throwaway root every hour.
 
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -69,6 +70,12 @@ pub const LABEL: &str = "it.damac.brainmaker";
 
 /// The file under the root that takes the agent's output.
 const LOG_NAME: &str = "agent.log";
+
+/// The size past which `sync` cuts the agent log.
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
+/// The most the agent log keeps after a cut, from the start of a line.
+const KEPT_LOG_BYTES: u64 = 256 * 1024;
 
 /// Where the agent's property list goes, and whether `launchctl` loads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -434,10 +441,7 @@ fn render_task(prefix: &str, log: &Path, user: &str) -> String {
 ///
 /// `docs/design/status-and-agent-health.md` explains the rules. When the start
 /// lands on the first byte of a line, the function still skips that line, so
-/// the result can be one line shorter than `keep` allows. Only the tests call
-/// this function, so it carries `cfg(test)`. The build that follows removes
-/// that attribute.
-#[cfg(test)]
+/// the result can be one line shorter than `keep` allows.
 fn tail_of(text: &str, keep: usize) -> &str {
     if text.len() <= keep {
         return text;
@@ -450,6 +454,46 @@ fn tail_of(text: &str, keep: usize) -> &str {
         Some(offset) => &text[start + offset + 1..],
         None => "",
     }
+}
+
+/// Cuts the agent log under `root` in place when it is past its cap.
+///
+/// A missing log, a symbolic link, a length at or under the cap, or any error
+/// leaves the log as it is. A failure changes nothing else: the log is a
+/// record for a person and for `status`, and no decision uses it.
+pub fn cut_log(root: &Path) {
+    // A failed cut is harmless, so `sync` prints nothing and keeps its exit
+    // code.
+    let _ = cut_log_file(&log_path(root));
+}
+
+/// Cuts `path` in place to at most the last [`KEPT_LOG_BYTES`] when it is a
+/// regular file longer than [`MAX_LOG_BYTES`].
+fn cut_log_file(path: &Path) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() || metadata.len() <= MAX_LOG_BYTES {
+        return Ok(());
+    }
+
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+    // One byte before the target lets `tail_of` see more than `keep`, so it
+    // moves the cut to the start of the next line instead of keeping the
+    // target as it is.
+    file.seek(SeekFrom::End(-(KEPT_LOG_BYTES as i64) - 1))?;
+    let mut bytes = Vec::with_capacity(KEPT_LOG_BYTES as usize + 1);
+    (&mut file)
+        .take(KEPT_LOG_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let tail = tail_of(&text, KEPT_LOG_BYTES as usize);
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(tail.as_bytes())?;
+    Ok(())
 }
 
 /// Runs `launchctl <verb> gui/<uid> <plist>` for the account that owns the
@@ -937,6 +981,110 @@ mod tests {
             .and_then(|rest| rest.split("</Arguments>").next())
             .expect(&text);
         assert!(!arguments.contains(['<', '>']), "{arguments}");
+    }
+
+    #[test]
+    fn cuts_a_log_past_the_cap_in_place() {
+        use std::fmt::Write as _;
+
+        let base = temp_dir("cut-past-cap");
+        let path = log_path(&base);
+        let mut log = String::new();
+        let mut n = 0;
+        while log.len() <= MAX_LOG_BYTES as usize {
+            let _ = writeln!(log, "run {n:06} ok");
+            n += 1;
+        }
+        let last = format!("run {:06} ok\n", n - 1);
+        fs::write(&path, &log).unwrap();
+
+        let mut appender = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        #[cfg(unix)]
+        let before = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&path).unwrap().ino()
+        };
+
+        cut_log(&base);
+
+        let cut = fs::read_to_string(&path).unwrap();
+        assert!(cut.len() <= KEPT_LOG_BYTES as usize, "{} bytes", cut.len());
+        assert!(log.ends_with(&cut), "the cut is not the end of the log");
+        let start = log.len() - cut.len();
+        assert!(
+            start == 0 || log.as_bytes()[start - 1] == b'\n',
+            "the cut starts inside a line"
+        );
+        let first = cut.lines().next().unwrap();
+        assert!(
+            first.starts_with("run ") && first.ends_with(" ok"),
+            "first line is not whole: {first:?}"
+        );
+        assert!(cut.ends_with(&last), "the last line was not kept");
+
+        appender.write_all(b"after the cut\n").unwrap();
+        appender.flush().unwrap();
+        drop(appender);
+
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after, format!("{cut}after the cut\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().ino(),
+                before,
+                "the log stays the same file"
+            );
+        }
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn leaves_a_log_under_the_cap_alone() {
+        let base = temp_dir("cut-at-cap");
+        let path = log_path(&base);
+        let log = "x\n".repeat((MAX_LOG_BYTES / 2) as usize);
+        assert_eq!(log.len() as u64, MAX_LOG_BYTES);
+        fs::write(&path, &log).unwrap();
+
+        cut_log(&base);
+
+        assert_eq!(fs::read(&path).unwrap(), log.as_bytes());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn creates_no_log() {
+        let base = temp_dir("cut-no-log");
+        let path = log_path(&base);
+
+        cut_log(&base);
+
+        assert!(fs::symlink_metadata(&path).is_err());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_the_log_is_left_alone() {
+        let base = temp_dir("cut-link");
+        let target = base.join("target.log");
+        let log = "line\n".repeat((MAX_LOG_BYTES as usize) / 5 + 100);
+        fs::write(&target, &log).unwrap();
+        let link = log_path(&base);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        cut_log(&base);
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), log.as_bytes());
+        fs::remove_dir_all(&base).ok();
     }
 
     #[test]

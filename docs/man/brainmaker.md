@@ -94,7 +94,7 @@ After the content step and the skill step, `sync` asks the server for the operat
 date; "<root>/bin/brainmaker" --dir "<root>" self-update --quiet; "<root>/bin/brainmaker" --dir "<root>" sync --quiet --no-update-check
 ```
 
-`sync` runs even when `self-update` fails. Both write to `<root>/agent.log`, so the log holds one date line per run and the errors, if any. The admin's agent runs `date` and `self-update --quiet` only. The agent uses the program copy under the root, the same file the Claude hook runs. `link` loads the agent with `launchctl bootstrap` for the account that owns the property list; a `launchctl` failure prints a notice and does not fail `link`, because launchd loads the file at the next login. An unchanged property list is neither rewritten nor reloaded. `unlink` and `uninstall` run `launchctl bootout` and remove the file. With `--claude-dir` and no `--agent-dir`, `link`, `unlink`, and `uninstall` leave the agent alone, because a link into another Claude directory, such as the installer's dry run, must not start an hourly job against its root. `--agent-dir` writes the property list to that directory and does not load it. On Windows and Linux there is no agent.
+`sync` runs even when `self-update` fails. Both write to `<root>/agent.log`, so the log holds one date line per run and the errors, if any. At the start of every `sync`, brainmaker cuts the log in place when it is over 1 MiB (1,048,576 bytes), leaving at most the last 256 KiB (262,144 bytes) from the start of a line; a failed cut changes nothing and prints nothing. The admin's agent runs `date` and `self-update --quiet` only. The agent uses the program copy under the root, the same file the Claude hook runs. `link` loads the agent with `launchctl bootstrap` for the account that owns the property list; a `launchctl` failure prints a notice and does not fail `link`, because launchd loads the file at the next login. An unchanged property list is neither rewritten nor reloaded. `unlink` and `uninstall` run `launchctl bootout` and remove the file. With `--claude-dir` and no `--agent-dir`, `link`, `unlink`, and `uninstall` leave the agent alone, because a link into another Claude directory, such as the installer's dry run, must not start an hourly job against its root. `--agent-dir` writes the property list to that directory and does not load it. On Windows and Linux there is no agent.
 
 ### Link and unlink
 
@@ -589,7 +589,7 @@ Under the root, which defaults to `~/.brainmaker` and changes with `--dir`:
 : The last attempt and last stored report times and `sent_through`, and its temporary file.
 
 `agent.log`
-: The output of the hourly LaunchAgent, one date line per run and the errors, if any.
+: The output of the hourly LaunchAgent, one date line per run and the errors, if any. `sync` cuts it in place to at most the last 256 KiB, from the start of a line, when it is over 1 MiB.
 
 `bin/brainmaker`, `bin/.brainmaker*`
 : The program copy that the Claude hook runs, and temporary files that `link` or `self-update` leave beside it.
