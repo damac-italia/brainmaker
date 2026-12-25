@@ -65,6 +65,7 @@ pub struct ClientState {
 #[derive(Debug, Serialize)]
 pub struct Unregistered {
     pub client_id: String,
+    pub retired: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +89,7 @@ pub fn team_state(fleet: &Fleet) -> TeamState {
                 .push(client),
             None => unregistered.push(Unregistered {
                 client_id: client.id.clone(),
+                retired: client.retired,
                 last_sync_at: client.last_seen_at.clone(),
                 last_ip: client.last_ip.clone(),
             }),
@@ -155,6 +157,14 @@ pub fn status_lines(state: &TeamState) -> Vec<String> {
     };
     let mut lines = Vec::new();
     for (operator, entry) in &state.operators {
+        if !entry.clients.is_empty() && entry.clients.iter().all(|client| client.retired) {
+            lines.push(format!(
+                "{operator}  retired  {} client(s)  sent in 7 days {}",
+                entry.clients.len(),
+                entry.notes_pushed_7d
+            ));
+            continue;
+        }
         lines.push(format!(
             "{operator}  last sync {}  version {}  platform {}  waiting {}  sent in 7 days {}",
             value(&entry.last_sync_at),
@@ -167,8 +177,9 @@ pub fn status_lines(state: &TeamState) -> Vec<String> {
         ));
     }
     for client in &state.unregistered {
+        let retired = if client.retired { "  retired" } else { "" };
         lines.push(format!(
-            "unregistered  {}  last sync {}  ip {}",
+            "unregistered  {}{retired}  last sync {}  ip {}",
             client.client_id,
             value(&client.last_sync_at),
             value(&client.last_ip)
@@ -246,6 +257,7 @@ mod tests {
             json["unregistered"],
             serde_json::json!([{
                 "client_id": "brainmaker-sync-old",
+                "retired": false,
                 "last_sync_at": "2026-09-20T09:00:00+02:00",
                 "last_ip": "203.0.113.7"
             }])
@@ -298,6 +310,68 @@ mod tests {
                 "notes_pushed_7d",
                 "clients"
             ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_operator_whose_clients_are_all_retired_says_so() {
+        let mut first = client(
+            "brainmaker-sync-a",
+            Some("operator-one"),
+            true,
+            Some("2026-10-05T10:00:03+02:00"),
+        );
+        first["notes_pushed_7d"] = serde_json::json!(1);
+        let mut second = client(
+            "brainmaker-sync-b",
+            Some("operator-one"),
+            true,
+            Some("2026-10-04T10:00:03+02:00"),
+        );
+        second["notes_pushed_7d"] = serde_json::json!(2);
+        let server = fleet_server(fleet_body(&[first, second]));
+        let dir = temp_dir("admin-status-retired-operator");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let state = team_state(&fleet(&config).unwrap());
+        let lines = status_lines(&state);
+
+        assert_eq!(
+            lines,
+            ["operator-one  retired  2 client(s)  sent in 7 days 3"]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_retired_client_that_no_operator_holds_says_so() {
+        let server = fleet_server(fleet_body(&[client(
+            "brainmaker-sync-old",
+            None,
+            true,
+            Some("2026-09-20T09:00:00+02:00"),
+        )]));
+        let dir = temp_dir("admin-status-retired-unregistered");
+        let config = Config::for_test_with_credentials(&dir, &server.base(), &server.base());
+
+        let state = team_state(&fleet(&config).unwrap());
+        let json = serde_json::to_value(&state).unwrap();
+
+        assert_eq!(
+            json["unregistered"],
+            serde_json::json!([{
+                "client_id": "brainmaker-sync-old",
+                "retired": true,
+                "last_sync_at": "2026-09-20T09:00:00+02:00",
+                "last_ip": "203.0.113.7"
+            }])
+        );
+        let lines = status_lines(&state);
+        assert_eq!(
+            lines,
+            ["unregistered  brainmaker-sync-old  retired  last sync \
+              2026-09-20T09:00:00+02:00  ip 203.0.113.7"]
         );
         fs::remove_dir_all(&dir).unwrap();
     }

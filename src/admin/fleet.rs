@@ -101,15 +101,25 @@ pub enum Selector {
     Client(String),
 }
 
-/// The clients that `selector` names, from the fleet view. It fails when the
-/// fleet holds none.
-pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Vec<Client>, AdminError> {
+/// The fleet view's clock, and the clients that `selector` names.
+pub(super) struct Selection {
+    pub generated_at: String,
+    pub clients: Vec<Client>,
+}
+
+/// The clients that `selector` names, from the fleet view, with the time of
+/// that view. It fails when the fleet holds none.
+pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Selection, AdminError> {
     match selector {
         Selector::Client(client_id) => check_client_id(client_id)?,
         Selector::Operator(operator) => check_operator(operator)?,
     }
-    let clients: Vec<Client> = fleet(config)?
-        .clients
+    let Fleet {
+        generated_at,
+        clients: all,
+        ..
+    } = fleet(config)?;
+    let clients: Vec<Client> = all
         .into_iter()
         .filter(|client| match selector {
             Selector::Client(client_id) => &client.id == client_id,
@@ -126,7 +136,10 @@ pub(super) fn selected(config: &Config, selector: &Selector) -> Result<Vec<Clien
             },
         });
     }
-    Ok(clients)
+    Ok(Selection {
+        generated_at,
+        clients,
+    })
 }
 
 #[cfg(test)]

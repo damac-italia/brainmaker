@@ -564,10 +564,14 @@ example  brainmaker-sync-example
 A line that starts with `finding` names a cause. `--limit` sets how many lines
 of the run log print for each client, 20 by default, while the findings always
 read up to 1000 lines from the server; `--json` prints everything as JSON. A
-client older than the diagnostic report sends none: the command then
-says so, with the version that the client named at its last sync. The command
-asks no client for anything. Each client sends its report itself, and the
-command reads what the server stored.
+client that last synced more than 7 days before the server's answer gets a
+finding first, saying that everything below can be old; when the server also
+holds no report, the finding says that the server deletes a report 30 days
+after it came and to run `sync` on that machine. A client older than the
+diagnostic report sends none: the command then says so, with the version that
+the client named at its last sync. The command asks no client for anything.
+Each client sends its report itself, and the command reads what the server
+stored.
 
 Findings for an absent hook and for a client that never wrote a note end with
 what to check for an operator who works in Cowork: the project must link the
@@ -656,6 +660,13 @@ prints whether its stored order keeps or removes the outbox. When you pass
 `--remove-outbox` and a selected client already holds an order that keeps the
 outbox, the command stores orders for the other selected clients first and then
 exits 1 naming the client whose outbox stays.
+
+After it stores the orders, the command names each client that runs a version
+older than 0.1.10, says that it keeps its content until it updates and obeys at
+the first sync after that, and prints `Each client removes brainmaker at its
+next sync. Read where each removal stands with admin diagnose.` when at least
+one client is current. When every client is too old, it prints only `Read
+where each removal stands with admin diagnose.`.
 
 Then wait for the removal, and revoke the client at the issuer after it. The
 retirement order is three steps: retire the clients, wait until

@@ -35,7 +35,7 @@ ships to clients.
 | Runtime execution paths and sequence diagrams | [docs/flow.md](docs/flow.md) |
 | Trust model, trust boundaries, size caps, dependency policy | [docs/security.md](docs/security.md) |
 | Architectural decisions (`ADR-0001` through `ADR-0021`) | [docs/adr/INDEX.md](docs/adr/INDEX.md) |
-| Unbuilt design proposals | [docs/design/scheduled-agent.md](docs/design/scheduled-agent.md), [docs/design/status-and-agent-health.md](docs/design/status-and-agent-health.md) |
+| Design proposals; each one says which of its parts are built | [docs/design/scheduled-agent.md](docs/design/scheduled-agent.md), [docs/design/status-and-agent-health.md](docs/design/status-and-agent-health.md) |
 | Release history and release notes source | [CHANGELOG.md](CHANGELOG.md) |
 | Standard version, metadata, and declared deviations | [arch.toml](arch.toml) and [arch.lock](arch.lock) |
 | Pinned Rust toolchain | [rust-toolchain.toml](rust-toolchain.toml) |

@@ -31,6 +31,11 @@ const FIRST_VERSION_WITH_PUSH: &str = "0.1.8";
 /// most twice an hour, so a day is far past any wait.
 const STALE_REPORT_SECS: i64 = 24 * 60 * 60;
 
+/// How long a client may go without a sync, in seconds, before `diagnose`
+/// says that it stopped syncing. A machine can be off for a week-end or a
+/// short leave.
+const SILENT_SECS: i64 = 7 * 24 * 60 * 60;
+
 /// What to check for an operator who works in Cowork.
 ///
 /// `link` connects Claude through a `SessionStart` hook, and Cowork runs no
@@ -52,13 +57,18 @@ pub(super) fn findings(
     removal: Option<&Removal>,
     report: Option<&Report>,
     events: &[LoggedEvent],
+    generated_at: &str,
 ) -> Vec<String> {
-    let mut found = registry_findings(client, removal, events);
+    let mut found = Vec::new();
+    if let Some(days) = silent_days(client, generated_at) {
+        found.push(silent_finding(client, days));
+    }
+    found.extend(registry_findings(client, removal, events));
     if client.retired && removal.is_some() {
         return found;
     }
     let Some(report) = report else {
-        found.push(no_report_finding(client));
+        found.push(no_report_finding(client, generated_at));
         return found;
     };
     report_findings(&mut found, client, report, events);
@@ -95,8 +105,30 @@ fn registry_findings(
     found
 }
 
+/// The whole days since the last sync, when the client is not retired and
+/// the fleet view is more than `SILENT_SECS` after it.
+fn silent_days(client: &Client, generated_at: &str) -> Option<i64> {
+    if client.retired {
+        return None;
+    }
+    let synced = instant(client.last_seen_at.as_deref()?)?;
+    let now = instant(generated_at)?;
+    let seconds = now.saturating_sub(synced);
+    (seconds > SILENT_SECS).then_some(seconds / 86_400)
+}
+
+/// The finding for a client that stopped syncing.
+fn silent_finding(client: &Client, days: i64) -> String {
+    format!(
+        "This client last synced at {}, {days} days before this answer of the server. The \
+         machine can be off, its Claude hook or its hourly agent can be gone, or the issuer \
+         can refuse its credential. Everything below is as old as that.",
+        remote::printable(client.last_seen_at.as_deref().unwrap_or("-"))
+    )
+}
+
 /// The finding for a client that has no report: what its last sync says.
-fn no_report_finding(client: &Client) -> String {
+fn no_report_finding(client: &Client, generated_at: &str) -> String {
     match (&client.last_seen_at, &client.brainmaker_version) {
         (None, _) => "The server never saw this client sync.".to_string(),
         (Some(_), Some(named)) if version::is_newer(FIRST_VERSION_WITH_PUSH, named) => format!(
@@ -104,6 +136,11 @@ fn no_report_finding(client: &Client) -> String {
              {FIRST_VERSION_WITH_PUSH}, so it sends no note and no report. Update it.",
             remote::printable(named)
         ),
+        _ if silent_days(client, generated_at).is_some() => "The server holds no report from \
+             this client. A server deletes a report 30 days after it came, unless its operator \
+             chose another time, so an old one can be gone. Run sync on that machine to get a \
+             new one."
+            .to_string(),
         (Some(_), named) => format!(
             "The server holds no report from this client. Its last sync named {}, and a \
              version that sends reports sends one with its sync. So this client is too \
@@ -311,26 +348,50 @@ fn removal_finding(client: &Client, removal: &Removal, events: &[LoggedEvent]) -
             remote::printable(client.brainmaker_version.as_deref().unwrap_or("-"))
         );
     } else {
-        text.push_str(match refusal.and_then(|event| event.cause) {
+        match refusal.and_then(|event| event.cause) {
             Some(Cause::Signature) => {
-                " Its run log says that no removal key of that build signed the order. Sign \
-                 the order with a key that is in REMOVAL_KEYS of the build on that machine."
+                text.push_str(&signature_refusal_advice(client.platform.as_deref()));
             }
-            Some(Cause::Http) => {
+            Some(Cause::Http) => text.push_str(
                 " Its run log says that it read the answer as a failed content check, as a \
-                 build with no removal order does."
-            }
-            Some(_) => {
+                 build with no removal order does.",
+            ),
+            Some(_) => text.push_str(
                 " Its run log says that it refused the order: the order names another client, \
-                 or it has a shape that this build does not know."
-            }
-            None => {
+                 or it has a shape that this build does not know.",
+            ),
+            None => text.push_str(
                 " The removal can be running now, or the report did not arrive. Look at the \
-                 run log below, and at the next sync of the client."
-            }
-        });
+                 run log below, and at the next sync of the client.",
+            ),
+        }
     }
     text
+}
+
+/// The way out of a removal order that no removal key of that build signed.
+fn signature_refusal_advice(platform: Option<&str>) -> String {
+    let mut advice = String::from(
+        " Its run log says that no removal key of that build signed the order. The order \
+         stays, and the client obeys it at the first sync after its brainmaker is a build \
+         that holds the key.",
+    );
+    match platform {
+        Some(name) if name.starts_with("darwin-") => advice.push_str(
+            " On a Mac with the hourly agent that happens by itself after the next release. \
+             When that is not possible, someone must run brainmaker uninstall there.",
+        ),
+        Some(_) => advice.push_str(
+            " On any other machine someone must run brainmaker self-update there. When that \
+             is not possible, someone must run brainmaker uninstall there.",
+        ),
+        None => advice.push_str(
+            " On a Mac with the hourly agent that happens by itself after the next release; \
+             on any other machine someone must run brainmaker self-update there. When that \
+             is not possible, someone must run brainmaker uninstall there.",
+        ),
+    }
+    advice
 }
 
 /// Names what happens after a removal that stopped part-way, by platform.
@@ -433,16 +494,17 @@ pub(super) fn named<T: Serialize>(value: Option<&T>) -> String {
 mod tests {
     use super::*;
     use crate::admin::fixtures::{
-        GABRIELE, client, healthy, logged, removal_found, removal_of_gabriele, with, with_notes,
+        OPERATOR_ONE, client, healthy, logged, removal_found, removal_of_operator_one, with,
+        with_notes,
     };
     use serde_json::json;
 
-    /// The fleet row of one client of gabriele: the version that it named at
+    /// The fleet row of one client of operator-one: the version that it named at
     /// its last sync, and the notes of it that the server holds.
     fn seen(version: Option<&str>, notes: u64) -> Client {
         let mut row = client(
-            GABRIELE,
-            Some("gabriele"),
+            OPERATOR_ONE,
+            Some("operator-one"),
             false,
             Some("2026-10-05T10:00:03+02:00"),
         );
@@ -451,18 +513,47 @@ mod tests {
         serde_json::from_value(row).unwrap()
     }
 
-    /// The findings for one client, its report, and its run log.
-    fn found(
+    /// The time of the fleet view that makes the clients of these tests
+    /// current.
+    const NOW: &str = "2026-10-05T10:00:05+02:00";
+
+    /// The findings for one client, its report, and its run log, at `at`.
+    fn found_at(
         client: &Client,
         report: Option<serde_json::Value>,
         events: Vec<serde_json::Value>,
+        at: &str,
     ) -> Vec<String> {
         let report: Option<Report> = report.map(|report| serde_json::from_value(report).unwrap());
         let events: Vec<LoggedEvent> = events
             .into_iter()
             .map(|event| serde_json::from_value(event).unwrap())
             .collect();
-        findings(client, None, report.as_ref(), &events)
+        findings(client, None, report.as_ref(), &events, at)
+    }
+
+    /// The findings for one client, its report, and its run log, at NOW.
+    fn found(
+        client: &Client,
+        report: Option<serde_json::Value>,
+        events: Vec<serde_json::Value>,
+    ) -> Vec<String> {
+        found_at(client, report, events, NOW)
+    }
+
+    /// The fleet row of one client of operator-one: the version that it named
+    /// at its last sync, whether it is retired, and when it last synced. The
+    /// server holds three of its notes.
+    fn seen_by_operator_one(version: Option<&str>, retired: bool, last_seen_at: &str) -> Client {
+        let mut row = client(
+            "brainmaker-sync-operator-one",
+            Some("operator-one"),
+            retired,
+            Some(last_seen_at),
+        );
+        row["brainmaker_version"] = json!(version);
+        row["notes_pushed_total"] = json!(3);
+        serde_json::from_value(row).unwrap()
     }
 
     #[test]
@@ -470,7 +561,7 @@ mod tests {
         // The order waits: the client did not ask for content since.
         let waits = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", None, None),
+            removal_of_operator_one("keep", None, None),
             Vec::new(),
         );
         assert!(waits.contains("A removal order waits"), "{waits}");
@@ -480,7 +571,7 @@ mod tests {
         let served = Some("2026-10-06T12:05:00+02:00");
         let old = removal_found(
             "0.1.9",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             Vec::new(),
         );
         assert!(old.contains("reported no removal"), "{old}");
@@ -493,11 +584,21 @@ mod tests {
         refused["status"] = json!(410);
         let untrusted = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             vec![refused.clone()],
         );
         assert!(
             untrusted.contains("no removal key of that build"),
+            "{untrusted}"
+        );
+        assert!(untrusted.contains("The order stays"), "{untrusted}");
+        assert!(
+            untrusted.contains("On a Mac with the hourly agent"),
+            "{untrusted}"
+        );
+        assert!(untrusted.contains("after the next release"), "{untrusted}");
+        assert!(
+            untrusted.contains("brainmaker uninstall there"),
             "{untrusted}"
         );
 
@@ -505,7 +606,7 @@ mod tests {
         refused["cause"] = json!("other");
         let other = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             vec![refused],
         );
         assert!(other.contains("names another client"), "{other}");
@@ -513,10 +614,68 @@ mod tests {
         // No line of the run log says why.
         let silent = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, None),
+            removal_of_operator_one("keep", served, None),
             Vec::new(),
         );
         assert!(silent.contains("can be running now"), "{silent}");
+    }
+
+    #[test]
+    fn the_signature_refusal_names_the_way_out_by_platform() {
+        let refusal_for = |platform: Option<&str>| {
+            let mut row = client(
+                "brainmaker-sync-operator-one",
+                Some("operator-one"),
+                true,
+                Some("2026-10-06T12:05:00+02:00"),
+            );
+            row["brainmaker_version"] = json!("0.1.10");
+            row["platform"] = json!(platform);
+            let client: Client = serde_json::from_value(row).unwrap();
+            let removal: Removal = serde_json::from_value(removal_of_operator_one(
+                "keep",
+                Some("2026-10-06T12:05:00+02:00"),
+                None,
+            ))
+            .unwrap();
+            let mut refused = logged(4, "sync", "content.unreachable");
+            refused["cause"] = json!("signature");
+            refused["status"] = json!(410);
+            let events: Vec<LoggedEvent> = vec![serde_json::from_value(refused).unwrap()];
+            let mut report = healthy();
+            report["link"]["hook"] = json!("absent");
+            let report: Report = serde_json::from_value(report).unwrap();
+            let found = findings(
+                &client,
+                Some(&removal),
+                Some(&report),
+                &events,
+                "2026-10-06T12:10:00+02:00",
+            );
+            assert_eq!(found.len(), 2, "{found:?}");
+            found[1].clone()
+        };
+
+        let mac = refusal_for(Some("darwin-arm64"));
+        assert!(mac.contains("On a Mac with the hourly agent"), "{mac}");
+        assert!(mac.contains("after the next release"), "{mac}");
+        assert!(mac.contains("brainmaker uninstall there"), "{mac}");
+
+        let other = refusal_for(Some("linux-x86_64"));
+        assert!(other.contains("brainmaker self-update there"), "{other}");
+        assert!(other.contains("brainmaker uninstall there"), "{other}");
+        assert!(!other.contains("On a Mac"), "{other}");
+
+        let unknown = refusal_for(None);
+        assert!(
+            unknown.contains("On a Mac with the hourly agent"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("brainmaker self-update there"),
+            "{unknown}"
+        );
+        assert!(unknown.contains("brainmaker uninstall there"), "{unknown}");
     }
 
     #[test]
@@ -533,7 +692,7 @@ mod tests {
 
         let gone = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "remove",
                 served,
                 Some(&report("removed", Some("removed"), Some(0))),
@@ -548,7 +707,7 @@ mod tests {
 
         let kept = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "keep",
                 served,
                 Some(&report("removed", Some("kept"), Some(2))),
@@ -563,7 +722,7 @@ mod tests {
 
         let taken = removal_found(
             "0.1.10",
-            removal_of_gabriele(
+            removal_of_operator_one(
                 "remove",
                 served,
                 Some(&report("removed", Some("removed"), Some(3))),
@@ -577,7 +736,7 @@ mod tests {
 
         let failed = removal_found(
             "0.1.10",
-            removal_of_gabriele("keep", served, Some(&report("failed", None, None))),
+            removal_of_operator_one("keep", served, Some(&report("failed", None, None))),
             Vec::new(),
         );
         assert!(failed.contains("stopped part-way"), "{failed}");
@@ -614,7 +773,13 @@ mod tests {
                 "report": report,
             }))
             .unwrap();
-            let found = findings(&client, Some(&removal), None, &[]);
+            let found = findings(
+                &client,
+                Some(&removal),
+                None,
+                &[],
+                "2026-10-06T12:10:00+02:00",
+            );
             assert_eq!(found.len(), 2, "{found:?}");
             found[1].clone()
         };
@@ -880,7 +1045,7 @@ mod tests {
 
     #[test]
     fn the_diagnosis_names_what_the_registry_and_the_versions_show() {
-        let mut unregistered = client(GABRIELE, None, false, Some("2026-10-05T10:00:03+02:00"));
+        let mut unregistered = client(OPERATOR_ONE, None, false, Some("2026-10-05T10:00:03+02:00"));
         unregistered["notes_pushed_total"] = json!(3);
         let unregistered: Client = serde_json::from_value(unregistered).unwrap();
         let named = found(&unregistered, Some(healthy()), Vec::new());
@@ -888,7 +1053,7 @@ mod tests {
         assert!(named[0].contains("names no operator"), "{named:?}");
 
         let retired: Client =
-            serde_json::from_value(client(GABRIELE, Some("gabriele"), true, None)).unwrap();
+            serde_json::from_value(client(OPERATOR_ONE, Some("operator-one"), true, None)).unwrap();
         let named = found(&retired, None, Vec::new());
         assert!(named[0].contains("retired"), "{named:?}");
         assert!(named[1].contains("never saw this client sync"), "{named:?}");
@@ -911,5 +1076,132 @@ mod tests {
             named[0].contains("could not read the Claude settings"),
             "{named:?}"
         );
+    }
+
+    #[test]
+    fn a_client_that_stopped_syncing_is_named_first() {
+        let client = seen_by_operator_one(
+            Some(selfupdate::CURRENT_VERSION),
+            false,
+            "2026-10-05T10:00:03+02:00",
+        );
+        let mut report = healthy();
+        report["link"]["hook"] = json!("absent");
+        // The two times carry different offsets: 8 days and one second apart.
+        let named = found_at(
+            &client,
+            Some(report),
+            Vec::new(),
+            "2026-10-13T09:00:04+01:00",
+        );
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(
+            named[0].starts_with(concat!(
+                "This client last synced at 2026-10-05T10:00:03+02:00, 8 days before this ",
+                "answer of the server. The machine can be off, its Claude hook or its hourly ",
+                "agent can be gone, or the issuer can refuse its credential. Everything below ",
+                "is as old as that."
+            )),
+            "{named:?}"
+        );
+        assert!(named[1].contains("SessionStart hook"), "{named:?}");
+    }
+
+    #[test]
+    fn a_silent_client_with_no_report_is_not_called_too_old() {
+        let client = seen_by_operator_one(
+            Some(selfupdate::CURRENT_VERSION),
+            false,
+            "2026-10-05T10:00:03+02:00",
+        );
+        let named = found_at(&client, None, Vec::new(), "2026-10-13T09:00:04+01:00");
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named[0].contains("last synced at"), "{named:?}");
+        assert!(
+            named[1].contains(concat!(
+                "The server holds no report from this client. A server deletes a report 30 ",
+                "days after it came, unless its operator chose another time, so an old one ",
+                "can be gone. Run sync on that machine to get a new one."
+            )),
+            "{named:?}"
+        );
+        assert!(
+            !named
+                .iter()
+                .any(|finding| finding.contains("too old for reports")),
+            "{named:?}"
+        );
+
+        // A version without push still gets the finding that names it first.
+        let old = seen_by_operator_one(Some("0.1.7"), false, "2026-10-05T10:00:03+02:00");
+        let named = found_at(&old, None, Vec::new(), "2026-10-13T09:00:04+01:00");
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named[0].contains("last synced at"), "{named:?}");
+        assert!(named[1].contains("has no push"), "{named:?}");
+        assert!(!named[1].contains("deletes a report"), "{named:?}");
+    }
+
+    #[test]
+    fn a_retired_client_is_never_called_silent() {
+        let client = seen_by_operator_one(
+            Some(selfupdate::CURRENT_VERSION),
+            true,
+            "2026-10-05T10:00:03+02:00",
+        );
+        let named = found_at(
+            &client,
+            Some(healthy()),
+            Vec::new(),
+            "2026-10-13T09:00:04+01:00",
+        );
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(named[0].contains("retired"), "{named:?}");
+        assert!(
+            !named
+                .iter()
+                .any(|finding| finding.contains("last synced at")),
+            "{named:?}"
+        );
+
+        let named = found_at(&client, None, Vec::new(), "2026-10-13T09:00:04+01:00");
+        assert!(
+            !named
+                .iter()
+                .any(|finding| finding.contains("last synced at")),
+            "{named:?}"
+        );
+        assert!(
+            !named
+                .iter()
+                .any(|finding| finding.contains("deletes a report")),
+            "{named:?}"
+        );
+    }
+
+    #[test]
+    fn a_client_is_silent_only_after_seven_days() {
+        let client = seen_by_operator_one(
+            Some(selfupdate::CURRENT_VERSION),
+            false,
+            "2026-10-05T10:00:03+02:00",
+        );
+        // Exactly 7 days later, with another offset: no finding.
+        let named = found_at(
+            &client,
+            Some(healthy()),
+            Vec::new(),
+            "2026-10-12T09:00:03+01:00",
+        );
+        assert!(named.is_empty(), "{named:?}");
+
+        // One second more: the client stopped syncing.
+        let named = found_at(
+            &client,
+            Some(healthy()),
+            Vec::new(),
+            "2026-10-12T09:00:04+01:00",
+        );
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert!(named[0].contains("7 days before this answer"), "{named:?}");
     }
 }
