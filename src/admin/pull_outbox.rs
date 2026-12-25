@@ -122,6 +122,7 @@ fn pull_outbox_with_page_bytes(
     let mut page_size = PAGE;
     let mut shrunk = false;
     let mut checked_larger = false;
+    let mut hidden = false;
     loop {
         let page = match fetch_page(config, page_size, page_bytes) {
             Ok(page) => page,
@@ -178,6 +179,9 @@ fn pull_outbox_with_page_bytes(
                 checked_larger = true;
                 continue;
             }
+            // The smaller page cannot grow past these notes, so others can wait
+            // behind them.
+            hidden = full && shrunk;
             break;
         }
         checked_larger = false;
@@ -195,15 +199,20 @@ fn pull_outbox_with_page_bytes(
             page_size = page_for_failures(failed.len());
         }
     }
-    if failed.len() >= MAX_SERVER_PAGE as usize {
-        log(&format!(
-            "{} note(s) that cannot be written hide the notes behind them. Ask the operators \
-             to correct them, or remove them on the server.",
-            failed.len()
-        ));
+    if hidden || failed.len() >= MAX_SERVER_PAGE as usize {
+        log(&hiding_line(failed.len()));
     }
     pulled.failed = failed.into_iter().collect();
     Ok(pulled)
+}
+
+/// The line that says that `failed` notes stand before notes that this run
+/// cannot reach.
+fn hiding_line(failed: usize) -> String {
+    format!(
+        "{failed} note(s) that cannot be written hide the notes behind them. Ask the operators \
+         to correct them, or remove them on the server."
+    )
 }
 
 /// Notes to ask for when `failed` notes still wait: the normal page and the
@@ -798,6 +807,51 @@ mod tests {
             .unwrap();
         assert_eq!(acked, serde_json::json!({ "ids": ["n1"] }));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_smaller_page_of_failures_says_that_notes_can_wait_behind_it() {
+        let bad: Vec<serde_json::Value> = (0..50)
+            .map(|index| {
+                let mut item = neutral_note(
+                    &format!("bad-{index}"),
+                    &format!("2026-09-29-bad-{index}.md"),
+                    "2026-09-29T18:00:00+02:00",
+                );
+                item["sha256"] = serde_json::json!("0".repeat(64));
+                item
+            })
+            .collect();
+        // The page of 100 is too large. The page of 50 holds `count` notes, and
+        // none of them can be written.
+        let hiding = |count: usize, tag: &str| {
+            let body = page(&bad[..count]);
+            let limit = u64::try_from(body.len()).unwrap();
+            let server = Server::start(vec![
+                Route::token("outbox:read", r#"{"access_token":"read-token"}"#),
+                Route::get("/admin/outbox?limit=100", "x".repeat(body.len() + 1)),
+                Route::get("/admin/outbox?limit=50", body),
+            ]);
+            let (dir, config, inbox) = admin_config(&server, tag);
+            let lines = std::cell::RefCell::new(Vec::new());
+            let log = |line: &str| lines.borrow_mut().push(line.to_string());
+
+            let pulled = pull_outbox_with_page_bytes(&config, &inbox, &log, limit).unwrap();
+
+            assert_eq!(pulled.failed.len(), count);
+            fs::remove_dir_all(&dir).unwrap();
+            lines
+                .into_inner()
+                .into_iter()
+                .filter(|line| line.contains("hide the notes behind them"))
+                .collect::<Vec<String>>()
+        };
+
+        let full = hiding(50, "admin-small-full-page");
+        assert_eq!(full.len(), 1, "{full:?}");
+        assert!(full[0].starts_with("50 note(s)"), "{full:?}");
+        // A page with room left holds every note that waits.
+        assert_eq!(hiding(49, "admin-small-open-page"), Vec::<String>::new());
     }
 
     #[test]

@@ -898,8 +898,8 @@ Steps of `admin pull-outbox`:
    disk and a larger page is possible, it asks once with the larger page and stops if that
    brings no note to disk.
 9. A note that could not be written stays unacknowledged, and the command exits 1. When 200
-   or more notes at the head of the list all fail, the loop logs that they hide the notes
-   behind them.
+   or more notes at the head of the list all fail, or when a full page of the smaller size
+   brings no note to disk, `admin::pull_outbox` logs that they hide the notes behind them.
 
 `admin status` reads the fleet view through `admin::fleet`, which parses the JSON
 shape and then checks its values through `admin::fleet::check_fleet`, and builds the
