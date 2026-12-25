@@ -39,6 +39,9 @@ sequenceDiagram
         config->>config: check_importable(settings)
         config->>secretstore: seal(text)
         config->>secretstore: write_owner_only(config.enc)
+        config->>secretstore: open(config.enc)
+        secretstore-->>config: KEY=VALUE text
+        config->>config: compare with the settings of the file
         config->>config: remove the file unless --keep-config
     else no file, and config.enc exists
         config->>secretstore: open(config.enc)
@@ -58,12 +61,15 @@ Steps:
 2. `provision::find` searches up to four locations in order and returns the
    first hit. A `--config` or `$BRAINMAKER_CONFIG` path that is not a file fails the run. The fourth
    location, the working directory, is searched only while `config.enc` does not yet exist.
-3. On a hit, `config::read_settings` reads the file, and
+3. On a hit, `config::check_apart` refuses a file at the path of the store or of
+   its temporary file. `config::read_settings` reads the file, and
    `config::check_importable` checks the credential values and the ten routes. A file
    that fails here changes nothing: the previous store and the file itself stay in
    place.
 4. `config::read_settings` seals the parsed settings, and writes
-   `confidential/config.enc` with mode `0600` inside a `0700` directory.
+   `confidential/config.enc` with mode `0600` inside a `0700` directory. It then opens the
+   store again and compares the settings in it with the ones of the file. A store that does not
+   open, or that differs, fails the run here, and the plain file stays.
 5. `config::read_settings` logs a warning for each line of the file whose key this version
    does not know, by its number alone. It logs another when the system gives no machine identifier,
    because the store is then bound to the home directory path or to nothing.
