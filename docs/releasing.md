@@ -2,7 +2,7 @@
 title = "Building and releasing"
 kind = "guide"
 aliases = ["releasing", "release", "build", "signing", "keys", "contributing", "ci"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "guide.md", "man/brainmaker-sign.md", "server-api.md", "security.md", "adr/0019-forgejo-development-and-github-only-releases.md"]
 +++
 
@@ -43,7 +43,7 @@ The unit tests are in `#[cfg(test)]` modules beside the code that they cover.
 An integration test for a script is in `tests/`, as `tests/release_notes.rs`
 is. `AGENTS.md` holds the rules of the repository. The POSIX sh entry points
 in `tools/` are `check`, `test`, `fmt`, `check-docs`, `make-manifest`,
-`release-notes`, and `arch`.
+`release-notes`, `retry-release`, and `arch`.
 
 Build a release binary with:
 
@@ -159,10 +159,25 @@ exists at the path, a symbolic link included. Then:
    `BRAINMAKER_SIGNING_KEY`.
 3. Keep `signing.key` off every machine that serves the API, and out of git.
 
-To rotate the key, generate a new pair, put the new public key first in
-`PUBLIC_KEYS`, keep the old one, and release. Remove the old key only once
-every client runs a binary that holds the new one. A manifest verifies when any
-listed key accepts it.
+An installed client checks a manifest with the keys in its own build, and a
+manifest verifies when any of those keys accepts it. To rotate the key, keep
+this order:
+
+1. Generate the new pair. Put the new public key first in `PUBLIC_KEYS`, and
+   keep the old one.
+2. Release that version, and leave the secret `BRAINMAKER_SIGNING_KEY` as it
+   is. This release must be signed with the old key, because the installed
+   clients hold only the old one.
+3. Wait until every client runs that version. `brainmaker admin status --json`
+   lists each client with its `brainmaker_version`. Without `--json`, the line
+   of an operator shows only the client that the server saw last.
+4. Change `BRAINMAKER_SIGNING_KEY` to the new key. Every later release is signed
+   with it.
+5. Remove the old public key in a later release.
+
+The workflow cannot catch a wrong order, because it checks the manifest with the
+keys of the new revision. A first release signed with the new key passes that
+check, and every installed client refuses it.
 
 ### The content key
 
@@ -189,6 +204,11 @@ cargo run --features sign --bin brainmaker-sign -- \
 `sign-content` writes the time of signing as the sequence. An optional fifth
 argument names another whole number. Every client refuses a release whose
 sequence is not higher than the one it holds.
+
+To rotate the key, keep the same order as for the software key: add the new
+public key to `CONTENT_KEYS` and keep the old one, release, and wait until every
+client runs that release. Only then sign content with the new key. A client whose
+build does not hold the new key refuses that content.
 
 ### The removal key
 
@@ -388,13 +408,17 @@ on another workflow event. The retry workflow stops after 165 minutes.
 
 ## Cross-building linux-arm64 without an arm64 runner
 
-GitHub's `ubuntu-22.04-arm` runners are free for public repositories and need a
-paid plan for private ones. If that job cannot start, cross-compile on the
-x86_64 runner: set the `linux-arm64` matrix runner to `ubuntu-22.04`, install
-`gcc-aarch64-linux-gnu`, target `aarch64-unknown-linux-gnu`, and set both
-`CC_aarch64_unknown_linux_gnu` and
-`CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` to `aarch64-linux-gnu-gcc`.
-Then delete that job's `--version` check, because an arm64 binary does not run
+GitHub's arm64 Linux runners are free for public repositories and need a paid
+plan for private ones. Two jobs use them: `test` runs on `ubuntu-24.04-arm`, and
+the `linux-arm64` build runs on `ubuntu-22.04-arm`. If they cannot start, change
+both. In the matrix of `test`, replace `ubuntu-24.04-arm` with another Linux
+runner, such as `ubuntu-24.04`, because `build` waits for `test`.
+
+Then cross-compile the build on the x86_64 runner: set the `linux-arm64` matrix
+runner to `ubuntu-22.04`, install `gcc-aarch64-linux-gnu`, target
+`aarch64-unknown-linux-gnu`, and set both `CC_aarch64_unknown_linux_gnu` and
+`CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER` to `aarch64-linux-gnu-gcc`. Then
+skip the `--version` check for that target, because an arm64 binary does not run
 on an x86_64 runner. That build links against glibc, so it will not run on an
 older distribution.
 

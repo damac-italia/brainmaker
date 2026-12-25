@@ -226,8 +226,10 @@ The manifest signing public key is not secret. It lives in
 `signature::PUBLIC_KEYS` and is committed; `brainmaker status` prints the
 number of trusted keys on its `signing` line. To rotate a signing key, prepend
 the new public key to the list, keep the old key, and release; drop the old key
-only after every client runs a build carrying the new key. A document verifies
-when any key in its list accepts the signature.
+only after every client runs a build carrying the new key. The old key signs
+everything, that release included, until the whole fleet holds the new one; [the
+release guide](releasing.md#the-software-key) gives the order. A document
+verifies when any key in its list accepts the signature.
 
 `brainmaker-sign keygen` creates the private key file with mode `0600` in one
 atomic `create_new` call on Unix and refuses any existing path, including

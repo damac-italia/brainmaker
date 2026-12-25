@@ -3,7 +3,7 @@ title = "brainmaker-sign(1)"
 kind = "man"
 section = 1
 aliases = ["brainmaker-sign", "keygen", "sign-content", "signing-key", "verify"]
-verified = 2026-12-20
+verified = 2026-12-25
 related = ["../INDEX.md", "../releasing.md", "../server-api.md", "../security.md", "brainmaker.md", "brainmaker.env.md"]
 +++
 
@@ -57,7 +57,7 @@ The payload shape is chosen by field: a payload with `platforms` is a software m
 
 The client trusts three separate lists: `PUBLIC_KEYS` for software manifests, `CONTENT_KEYS` for content releases, and `REMOVAL_KEYS` for removal orders. Use one key for one list; the lists exist so that one capability is not the other. A content key signs what lands in `content/`, a software key signs what replaces the running executable, and a removal key can only order a removal. A manifest verifies when any listed key accepts it, and a build with an empty list refuses that kind of artifact. A build with no removal key obeys no removal order and reports `0 trusted removal key(s)` on the `status` signing line. A build job fails when `PUBLIC_KEYS` or `CONTENT_KEYS` is empty.
 
-To rotate a key, generate a new pair, put the new public key first in the list and keep the old one, release, and remove the old key only once every client runs a binary that carries the new one. Rotate the removal key when the administrator who holds it leaves: the file stays on that person's machine. Every command exits 0 on success and 1 on failure.
+To rotate a key, generate a new pair, put the new public key first in the list and keep the old one, release, and remove the old key only once every client runs a binary that carries the new one. The old key signs everything, that release included, until the whole fleet holds the new one; [the release guide](../releasing.md#the-software-key) gives the order. Rotate the removal key when the administrator who holds it leaves: the file stays on that person's machine. Every command exits 0 on success and 1 on failure.
 
 ## OPTIONS
 
