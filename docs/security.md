@@ -550,6 +550,10 @@ The order's capability is fixed to `uninstall`: it removes the `~/.claude`
 bridge and recognized files under the root, naming no arbitrary path or
 command. Its only signed choice is whether `outbox/` is kept or removed.
 Unknown JSON fields are rejected so future fields never pass unread.
+A file in `~/.claude` that `brainmaker` cannot safely change, such as a
+`CLAUDE.md` with a damaged block, is never rewritten, because a guess could
+delete the user's own text, and the synced content and the sealed credentials
+go all the same.
 
 Removal is never silent: `sync` prints that the administrator ordered removal
 and what remained, even under `--quiet`, and `brainmaker --help` documents the

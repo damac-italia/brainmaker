@@ -54,7 +54,10 @@
 //!
 //! [`obey`] waits for a running install to end, runs
 //! [`crate::uninstall::uninstall`], and sends the removal report: one small
-//! document that says whether the removal ran to its end. The hourly agent of
+//! document that says whether the removal ran to its end. A file in the Claude
+//! directory that cannot be changed, such as a `CLAUDE.md` with a damaged
+//! block, stays as it is and does not stop the removal: nobody is there to
+//! repair it, and the content must go. The hourly agent of
 //! a Mac goes last of all, after the report. That agent is the usual caller of
 //! the `sync` that obeys, and launchd stops a run when it unloads the agent
 //! that started it. The report follows
@@ -79,7 +82,7 @@ use crate::remote;
 use crate::schedule;
 use crate::signature::{self, SignatureError};
 use crate::sync;
-use crate::uninstall::{self, Notes, UninstallError};
+use crate::uninstall::{self, Bridge, Notes, UninstallError};
 
 /// An order that this client does not obey. The installed content then stays,
 /// as it does when the content check fails for any other reason.
@@ -374,7 +377,7 @@ fn decode_hex(text: &str) -> Result<Vec<u8>, HexError> {
 }
 
 /// What [`obey`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Done {
     /// Another run was installing content, and this run removed nothing. The
     /// hook and the agent are still there, so the next `sync` obeys the order.
@@ -386,11 +389,17 @@ pub enum Done {
         /// Notes that were never sent. They stayed with the outbox, or went
         /// with it, as the order says.
         unsent: usize,
+        /// Why each piece of the bridge that stayed in the Claude directory
+        /// could not go. Each text names its file.
+        left: Vec<String>,
     },
 }
 
 /// Removes brainmaker from this machine, as `order` says, and tells the
 /// server what happened.
+///
+/// A piece of the bridge that cannot be changed is no error: it stays, and
+/// [`Done::Removed`] names it. The report has no word for it.
 ///
 /// A removal that stops part-way is an error, and the server learns of it. On
 /// a Mac the hourly agent then stays, so the next hour tries again. Elsewhere
@@ -416,7 +425,7 @@ pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done, 
         Outbox::Remove => Notes::Remove,
     };
     // Everything but the hourly agent, which goes last: see below.
-    let removed = uninstall::uninstall(config.layout(), &claude, None, notes, log);
+    let removed = uninstall::uninstall(config.layout(), &claude, None, Bridge::MayStay, notes, log);
 
     let report = match &removed {
         Ok(removed) if !removed.unrecognised => Report {
@@ -466,6 +475,7 @@ pub fn obey(config: &Config, order: &Order, log: &dyn Fn(&str)) -> Result<Done, 
     Ok(Done::Removed {
         root_removed: removed.root_removed,
         unsent: removed.unsent,
+        left: removed.bridge_left,
     })
 }
 
@@ -759,7 +769,8 @@ mod tests {
             done,
             Done::Removed {
                 root_removed: false,
-                unsent: 1
+                unsent: 1,
+                left: Vec::new(),
             }
         );
         assert!(!config.content_dir().exists());
@@ -787,6 +798,207 @@ mod tests {
                 "notes_unsent": 1,
             })
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A `CLAUDE.md` whose block lost its end marker.
+    const DAMAGED: &[u8] = b"# Mine\n\n<!-- brainmaker-link: start -->\nleft over\n";
+
+    /// A server that takes the removal report.
+    fn report_server() -> Server {
+        Server::start(vec![
+            Route::token("sync", r#"{"access_token":"s"}"#),
+            Route::post("/diagnostics/removal", "{}"),
+        ])
+    }
+
+    /// The bodies of the removal reports that `server` received.
+    fn reports(server: &Server) -> Vec<serde_json::Value> {
+        server
+            .received()
+            .iter()
+            .filter(|request| request.path == "/diagnostics/removal")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect()
+    }
+
+    /// An installed root with a sealed store below `dir`, a Claude directory
+    /// beside it as in a real install, and a `sync` token in memory.
+    fn installed_beside_claude(
+        dir: &Path,
+        server: &Server,
+        agents: Option<crate::schedule::Agents>,
+    ) -> (Config, PathBuf) {
+        let config =
+            Config::for_test_with_credentials(&dir.join("root"), &server.base(), &server.base());
+        let claude = dir.join("claude");
+        fs::rename(installed(&config), &claude).unwrap();
+        let store = config.layout().store_path();
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        fs::write(&store, b"sealed").unwrap();
+        diagnostics::look_in_this_test(&claude, agents);
+        auth::bearer(&config, auth::SCOPE_SYNC).unwrap();
+        (config, claude)
+    }
+
+    /// Asserts that the root is gone, that the report says so, and that the
+    /// result names `file` as the one that stayed.
+    fn assert_removed_past(file: &Path, done: &Done, config: &Config, server: &Server) {
+        let Done::Removed {
+            root_removed: true,
+            unsent: 0,
+            left,
+        } = done
+        else {
+            panic!("got {done:?}");
+        };
+        assert_eq!(left.len(), 1, "got {left:?}");
+        assert!(
+            left[0].contains(&file.display().to_string()),
+            "got {left:?}"
+        );
+        assert!(!config.content_dir().exists());
+        assert!(!config.state_file().exists());
+        assert!(!config.layout().store_path().exists());
+        assert_eq!(
+            reports(server),
+            [serde_json::json!({
+                "schema": 1,
+                "outcome": "removed",
+                "root": "removed",
+                "notes_unsent": 0,
+            })]
+        );
+    }
+
+    #[test]
+    fn an_order_goes_past_a_damaged_block_and_removes_the_root() {
+        let server = report_server();
+        let dir = temp_dir("removal-damaged-block");
+        let (config, claude) = installed_beside_claude(&dir, &server, None);
+        let briefing = claude.join("CLAUDE.md");
+        fs::write(&briefing, DAMAGED).unwrap();
+
+        let order = Order {
+            outbox: Outbox::Keep,
+            issued_at: 1_791_300_000,
+        };
+        let done = obey(&config, &order, &quiet).unwrap();
+
+        assert_removed_past(&briefing, &done, &config, &server);
+        assert_eq!(fs::read(&briefing).unwrap(), DAMAGED);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_order_goes_past_settings_that_are_no_json() {
+        let server = report_server();
+        let dir = temp_dir("removal-damaged-settings");
+        let (config, claude) = installed_beside_claude(&dir, &server, None);
+        let settings = claude.join("settings.json");
+        fs::write(&settings, b"not json").unwrap();
+
+        let order = Order {
+            outbox: Outbox::Keep,
+            issued_at: 1_791_300_000,
+        };
+        let done = obey(&config, &order, &quiet).unwrap();
+
+        assert_removed_past(&settings, &done, &config, &server);
+        assert_eq!(fs::read(&settings).unwrap(), b"not json");
+        // The file after the damaged one still loses its block.
+        assert_eq!(
+            fs::read_to_string(claude.join("CLAUDE.md")).unwrap(),
+            "# Mine\n"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_hourly_agent_goes_after_an_order_that_left_a_claude_file() {
+        use crate::schedule::{Agents, Runs};
+
+        let server = report_server();
+        let dir = temp_dir("removal-damaged-agent");
+        let agents = Agents::unloaded(&dir.join("LaunchAgents"));
+        let (config, claude) = installed_beside_claude(&dir, &server, Some(agents.clone()));
+        let briefing = claude.join("CLAUDE.md");
+        fs::write(&briefing, DAMAGED).unwrap();
+        schedule::install(
+            &agents,
+            "\"/x/bin/brainmaker\"",
+            config.root(),
+            Runs::UpdateAndSync,
+            &quiet,
+        )
+        .unwrap();
+
+        let order = Order {
+            outbox: Outbox::Keep,
+            issued_at: 1_791_300_000,
+        };
+        let done = obey(&config, &order, &quiet).unwrap();
+
+        assert_removed_past(&briefing, &done, &config, &server);
+        assert!(!agents.plist().exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_cannot_be_emptied_reports_failed_and_can_run_again() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::schedule::{Agents, Runs};
+
+        let server = report_server();
+        let dir = temp_dir("removal-locked");
+        let agents = Agents::unloaded(&dir.join("LaunchAgents"));
+        let (config, _) = installed_beside_claude(&dir, &server, Some(agents.clone()));
+        schedule::install(
+            &agents,
+            "\"/x/bin/brainmaker\"",
+            config.root(),
+            Runs::UpdateAndSync,
+            &quiet,
+        )
+        .unwrap();
+        let locked = config.content_dir().join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("page.md"), b"page").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        // The mode does not stop root, so this test then shows nothing.
+        if fs::write(locked.join("probe"), b"").is_ok() {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::remove_dir_all(&dir).ok();
+            return;
+        }
+
+        let order = Order {
+            outbox: Outbox::Keep,
+            issued_at: 1_791_300_000,
+        };
+        let error = obey(&config, &order, &quiet).unwrap_err();
+
+        assert!(matches!(error, RemovalError::Uninstall(_)), "got {error:?}");
+        let failed = serde_json::json!({"schema": 1, "outcome": "failed"});
+        assert_eq!(reports(&server), [failed]);
+        // The two marks stay, so the next run still recognises the root.
+        assert!(config.state_file().is_file());
+        assert!(config.layout().store_path().is_file());
+        assert!(agents.plist().is_file(), "the agent stays for the next try");
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let done = obey(&config, &order, &quiet).unwrap();
+        assert_eq!(
+            done,
+            Done::Removed {
+                root_removed: true,
+                unsent: 0,
+                left: Vec::new(),
+            }
+        );
+        assert!(!agents.plist().exists());
         fs::remove_dir_all(&dir).ok();
     }
 

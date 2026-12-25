@@ -4,7 +4,7 @@ kind = "adr"
 status = "accepted"
 date = 2026-10-06
 aliases = ["adr-0017", "removal-order", "admin-retire", "remote-uninstall"]
-verified = 2026-12-20
+verified = 2026-12-25
 related = ["INDEX.md", "../architecture.md", "../security.md", "../server-api.md", "../flow.md", "../man/brainmaker.md", "0002-signed-envelopes-and-disjoint-key-lists.md", "0012-settings-free-and-scoped-uninstall.md", "0016-client-pushed-structured-diagnostics.md"]
 +++
 
@@ -58,7 +58,11 @@ else. Its only configurable choice is `outbox` (`keep` or `remove`), chosen by
 departed user's unsent notes is an administrative decision while manual
 `uninstall` always keeps the outbox. `removal::obey` waits up to 30 seconds for
 the install lock (deferring to the next `sync` if still held) and releases the
-lock before deleting files. It prints what it removed even when `--quiet` is
+lock before deleting files. A piece of the bridge in `~/.claude` that cannot be
+changed, such as a damaged block in `CLAUDE.md`, stays as it is and does not
+stop an ordered removal (added 2026-12-25): nobody is there to repair the file, and
+the content must go. Manual `uninstall` still stops there. The report then says
+`removed`, and `sync` prints which file stayed. It prints what it removed even when `--quiet` is
 set, sends a fixed-word removal report using the in-memory `sync` token while
 ignoring the server's response body, and on macOS deletes and unloads the
 LaunchAgent last so `launchd` does not terminate the process mid-removal.

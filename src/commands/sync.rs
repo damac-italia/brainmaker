@@ -110,8 +110,12 @@ fn remove_on_order(
         removal::Done::Removed {
             root_removed,
             unsent,
+            left,
         } => {
             println!("brainmaker is removed from this machine.");
+            for reason in left {
+                println!("A part of brainmaker stays in the Claude directory: {reason}");
+            }
             if !root_removed {
                 println!(
                     "The directory {} stays, with what brainmaker did not remove.",
