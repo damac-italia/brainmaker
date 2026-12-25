@@ -402,7 +402,9 @@ date; "/Users/you/.brainmaker/bin/brainmaker" --dir "/Users/you/.brainmaker" sel
 So a new signed build reaches every linked Mac within an hour of its promotion,
 and the content stays current when no Claude session starts. `sync` runs even
 when `self-update` fails. The output goes to `~/.brainmaker/agent.log`: one
-date line per run, and the errors, if any. On the admin's Mac, the agent runs
+date line per run, and the errors, if any. At the start of each `sync` the log
+is cut in place to its last 256 KiB, from a line start, whenever it is over
+1 MiB. On the admin's Mac, the agent runs
 `self-update` alone, because no Claude there reads the content.
 
 `unlink` and `uninstall` unload the agent and remove the file. With

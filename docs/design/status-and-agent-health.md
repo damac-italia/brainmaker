@@ -2,14 +2,15 @@
 title = "Design: a machine-readable status, the health of the agent, and a bounded log"
 kind = "reference"
 aliases = ["design", "status-json", "agent-health", "bounded-log", "status-and-agent-health"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["../INDEX.md", "scheduled-agent.md", "../architecture.md", "../guide.md", "../man/brainmaker.md", "../security.md"]
 +++
 
 # Design: a machine-readable status, the health of the agent, and a bounded log
 
-Status: proposal, with every decision answered on 2026-09-29. Nothing described in this document is
-built, and it changes no behavior.
+Status: proposal, with every decision answered on 2026-09-29. The run locks and the content
+sequence that it names as prerequisites, and the `binding` row of `status`, are built; build step 4,
+the log cut, is built in the next release. The rest is not built.
 
 Since version 0.1.6, a LaunchAgent installs signed builds every hour with no person present. Three gaps
 make that agent hard to watch.
@@ -28,8 +29,8 @@ hook reads. A JSON form of `status` fits the product. The open questions are abo
 fields, which names, which exit codes, and which values stay stable. This document decides them in
 writing, so that the build that follows is a plan and not a guess.
 
-The prototype in `schedule` is small. One function, `tail_of`, cuts a log text to its tail at the
-start of a line. Four tests check it. The function carries `cfg(test)`, so no command changes.
+The log cut in `schedule` is small. One function, `tail_of`, cuts a log text to its tail at the
+start of a line. Four tests check it, and `cut_log` calls it at the start of every `sync`.
 
 ## How to read the answers
 
@@ -814,11 +815,12 @@ every run. 256 KiB holds more than 2,000 lines, which is more history than a per
 2. It needs no shell quoting on any system.
 3. A failed cut is harmless. The log is a record for a person and for `status`, and no decision uses it.
 
-The build adds `cut_log`. It works in six steps.
+`schedule::cut_log` works in six steps.
 
 1. Read the metadata of the log. A missing file, or a length at or under the cap, ends the function.
 2. Open the file for reading and writing. Do not create it.
-3. Read the last 256 KiB.
+3. Read the last 256 KiB and the byte before them, so `tail_of` has more than its
+   target to cut.
 4. Decode the bytes, and call `tail_of` on the text.
 5. Set the length to 0, and write the tail from the start.
 6. On any error, stop and leave the file as it is. `sync` goes on.
@@ -832,7 +834,7 @@ another writer appends between the two parts of step 5 can be lost. The design a
 ### 4. The prototype
 
 `tail_of(text, keep)` returns the tail of `text` that fits in `keep` bytes and starts at the beginning of a
-line. It carries `cfg(test)` until the build. The rules:
+line. `cut_log` calls it, and `sync` calls `cut_log` at its start. The rules:
 
 1. When `text.len() <= keep`, it returns `text`.
 2. Otherwise it starts at `text.len() - keep`, moves forward to the next character boundary, and then moves
@@ -883,9 +885,11 @@ that plan lands.
    `the_last_line_decides_the_error_flag`, `the_log_time_is_the_file_time`, and
    `a_missing_log_gives_no_last_run`. A macOS-only test, `launchctl_print_fails_for_an_absent_label`, runs
    the verb with a label that does not exist.
-4. **The log cut.** In `src/schedule.rs`, remove `cfg(test)` from `tail_of`, and add `cut_log`. In
-   `src/commands/sync.rs`, call it before `sync::sync`. Proof: the four prototype tests, and
-   `cuts_a_log_past_the_cap_in_place`, `leaves_a_log_under_the_cap_alone`, and `creates_no_log`.
+4. **The log cut (built in the next release).** In `src/schedule.rs`, remove `cfg(test)` from
+   `tail_of`, and add `cut_log`. In `src/commands/sync.rs`, call it before `sync::sync`. Proof: the four
+   prototype tests, and `cuts_a_log_past_the_cap_in_place`, `leaves_a_log_under_the_cap_alone`,
+   `creates_no_log`, `a_link_in_the_place_of_the_log_is_left_alone`, and
+   `sync_cuts_a_log_that_passed_its_cap`.
 5. **The fields of plans 003, 009, and 013.** Add each one when its plan is in the tree. The fields go into
    the snapshot, and the rows go into the text.
    - Plan 003: `locks.install` and `locks.update`. In `src/lock.rs`, add `peek`, which opens for reading

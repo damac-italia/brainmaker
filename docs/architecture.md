@@ -152,7 +152,7 @@ No error type can be serialized, so the report takes a `cause::Failure`, which h
 
 ```text
 ~/.brainmaker/
-├── agent.log           the LaunchAgent's output: a date line per run, and errors
+├── agent.log           the LaunchAgent's output: a date line per run, and errors; cut to its last 256 KiB past 1 MiB
 ├── bin/
 │   └── brainmaker      0755, the copy that link writes and the hook and the agent run
 ├── confidential/       0700
