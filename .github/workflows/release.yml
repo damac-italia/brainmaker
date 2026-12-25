@@ -23,6 +23,12 @@ on:
 permissions:
   contents: read
 
+# A run for a moved tag waits for the run of the old tag, and never runs beside
+# it. The running one is not cancelled, because it can be publishing.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 # This workflow learns no customer endpoint, and it publishes none. The manifest
 # carries a version and one SHA-256 per platform. Each client derives the
 # download address from the base URL in its own provisioning file.
@@ -275,6 +281,35 @@ jobs:
           echo "$reported"
           test "$reported" = "brainmaker $VERSION"
 
+      # A build with another configuration key opens no sealed store, so every
+      # command that loads settings fails on every machine that installs it,
+      # self-update included. The last published program seals a store here, and
+      # the new one must open it. The key is inside the program by now, so this
+      # step needs no secret. One platform is enough, because all five builds
+      # read the same secret. The step also runs in a rehearsal, so a new secret
+      # can be tested before a tag. To change the key on purpose, set the
+      # repository variable to the version that changes it.
+      - name: Check that the binary opens a store of the last release
+        if: matrix.key == 'linux-x86_64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRAINMAKER_CONFIG_KEY_CHANGED_IN: ${{ vars.BRAINMAKER_CONFIG_KEY_CHANGED_IN }}
+        run: |
+          if [ "$BRAINMAKER_CONFIG_KEY_CHANGED_IN" = "$VERSION" ]; then
+            echo "the configuration key changes on purpose in version $VERSION"
+            exit 0
+          fi
+          # The digit keeps brainmaker-sign-<version>-linux-x86_64 out.
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern 'brainmaker-[0-9]*-linux-x86_64' --dir previous
+          set -- previous/*
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "the last release must hold exactly one linux-x86_64 program" >&2
+            exit 1
+          fi
+          chmod +x "$1"
+          tools/check-store "$1" "dist/brainmaker-$VERSION-linux-x86_64"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brainmaker-${{ matrix.key }}
@@ -308,12 +343,14 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       # The manifest holds a version and one checksum per platform, and no URL,
-      # so printing it here discloses nothing.
+      # so printing it here discloses nothing. The list names every platform of
+      # the build matrix, so a release with a missing binary stops here.
       - name: Write the manifest
         run: |
           mkdir -p dist
           cp staging/brainmaker-* dist/
-          tools/make-manifest dist "$VERSION"
+          tools/make-manifest dist "$VERSION" \
+            darwin-arm64 darwin-x86_64 linux-arm64 linux-x86_64 windows-x86_64
           cat dist/manifest.json
 
       # The same toolchain steps as in the test job, so that a release is built
@@ -403,8 +440,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The tag can move or disappear while the run waits for its runners. A
+      # release must hold the binaries of the commit that the tag names, and a
+      # deleted tag means that the maintainer stopped the release.
+      - name: Check that the tag still names this commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          built=$(git rev-parse HEAD)
+          if ! tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha); then
+            echo "cannot read the commit of the tag $GITHUB_REF_NAME; nothing was published" >&2
+            exit 1
+          fi
+          if [ "$tagged" != "$built" ]; then
+            echo "the tag $GITHUB_REF_NAME names $tagged and this run built $built; nothing was published" >&2
+            exit 1
+          fi
+
       # The notes are the section of this version in CHANGELOG.md. GitHub cannot
-      # write them, because no pull request is merged there.
+      # write them, because no pull request is merged there. Without the flag for
+      # the tag, gh would create a missing tag from the default branch.
       - name: Create the GitHub release
         if: github.event_name == 'push'
         env:
@@ -412,5 +468,6 @@ jobs:
         run: |
           tools/release-notes "$VERSION" > release-notes.md
           gh release create "v$VERSION" dist/* tools-dist/* \
+            --verify-tag \
             --title "brainmaker $VERSION" \
             --notes-file release-notes.md

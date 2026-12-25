@@ -4,7 +4,7 @@ kind = "adr"
 status = "accepted"
 date = 2026-08-07
 aliases = ["adr-0003", "sealed-store", "config-enc", "machine-binding"]
-verified = 2026-12-20
+verified = 2026-12-25
 related = ["INDEX.md", "../architecture.md", "../security.md", "../man/brainmaker.env.md", "0001-no-compiled-endpoints-and-tls-base-urls.md"]
 +++
 
@@ -48,7 +48,10 @@ published development key and `status` reports `key` as `development` instead
 of `release`. `build.rs` emits `cargo:rerun-if-env-changed=BRAINMAKER_CONFIG_KEY`
 so cached builds cannot ship a stale key. The release workflow fails if
 `BRAINMAKER_CONFIG_KEY` is missing and builds dependencies first without the
-secret set so dependency build scripts never see it.
+secret set so dependency build scripts never see it. It also fails when the new
+binary cannot open a store that the last published one sealed, unless the
+repository variable `BRAINMAKER_CONFIG_KEY_CHANGED_IN` names the version being
+built (added 2026-12-25).
 
 ## Consequences
 
