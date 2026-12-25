@@ -483,13 +483,15 @@ fn cut_log_file(path: &Path) -> io::Result<()> {
     // One byte before the target lets `tail_of` see more than `keep`, so it
     // moves the cut to the start of the next line instead of keeping the
     // target as it is.
-    file.seek(SeekFrom::End(-(KEPT_LOG_BYTES as i64) - 1))?;
-    let mut bytes = Vec::with_capacity(KEPT_LOG_BYTES as usize + 1);
+    let keep = usize::try_from(KEPT_LOG_BYTES)
+        .map_err(|_| io::Error::other("the kept log size does not fit usize"))?;
+    file.seek(SeekFrom::End(-KEPT_LOG_BYTES.cast_signed() - 1))?;
+    let mut bytes = Vec::with_capacity(keep + 1);
     (&mut file)
         .take(KEPT_LOG_BYTES + 1)
         .read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
-    let tail = tail_of(&text, KEPT_LOG_BYTES as usize);
+    let tail = tail_of(&text, keep);
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
     file.write_all(tail.as_bytes())?;
@@ -991,7 +993,7 @@ mod tests {
         let path = log_path(&base);
         let mut log = String::new();
         let mut n = 0;
-        while log.len() <= MAX_LOG_BYTES as usize {
+        while log.len() <= usize::try_from(MAX_LOG_BYTES).unwrap() {
             let _ = writeln!(log, "run {n:06} ok");
             n += 1;
         }
@@ -1008,7 +1010,11 @@ mod tests {
         cut_log(&base);
 
         let cut = fs::read_to_string(&path).unwrap();
-        assert!(cut.len() <= KEPT_LOG_BYTES as usize, "{} bytes", cut.len());
+        assert!(
+            cut.len() <= usize::try_from(KEPT_LOG_BYTES).unwrap(),
+            "{} bytes",
+            cut.len()
+        );
         assert!(log.ends_with(&cut), "the cut is not the end of the log");
         let start = log.len() - cut.len();
         assert!(
@@ -1044,8 +1050,8 @@ mod tests {
     fn leaves_a_log_under_the_cap_alone() {
         let base = temp_dir("cut-at-cap");
         let path = log_path(&base);
-        let log = "x\n".repeat((MAX_LOG_BYTES / 2) as usize);
-        assert_eq!(log.len() as u64, MAX_LOG_BYTES);
+        let log = "x\n".repeat(usize::try_from(MAX_LOG_BYTES).unwrap() / 2);
+        assert_eq!(u64::try_from(log.len()).unwrap(), MAX_LOG_BYTES);
         fs::write(&path, &log).unwrap();
 
         cut_log(&base);
@@ -1070,7 +1076,7 @@ mod tests {
     fn a_link_in_the_place_of_the_log_is_left_alone() {
         let base = temp_dir("cut-link");
         let target = base.join("target.log");
-        let log = "line\n".repeat((MAX_LOG_BYTES as usize) / 5 + 100);
+        let log = "line\n".repeat(usize::try_from(MAX_LOG_BYTES).unwrap() / 5 + 100);
         fs::write(&target, &log).unwrap();
         let link = log_path(&base);
         std::os::unix::fs::symlink(&target, &link).unwrap();
