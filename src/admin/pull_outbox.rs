@@ -24,6 +24,9 @@ use super::rules::{check_client_id, check_operator, check_time, is_slug};
 /// Notes that one page of `pull-outbox` asks for.
 const PAGE: u32 = 100;
 
+/// Largest page of notes that the server gives in one answer.
+const MAX_SERVER_PAGE: u32 = 200;
+
 /// Notes that one run of `pull-outbox` handles at most.
 const MAX_NOTES: usize = 1000;
 
@@ -88,6 +91,17 @@ pub struct Pulled {
 /// number. A name that already holds the same bytes counts as written, so a
 /// run that stopped before its acknowledgement repeats safely.
 pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pulled, AdminError> {
+    pull_outbox_with_page_bytes(config, dir, log, MAX_PAGE_BYTES)
+}
+
+/// Writes each note that waits on the server into `dir`, as `pull_outbox`, but
+/// reads a page up to `page_bytes` bytes.
+fn pull_outbox_with_page_bytes(
+    config: &Config,
+    dir: &Path,
+    log: &dyn Fn(&str),
+    page_bytes: u64,
+) -> Result<Pulled, AdminError> {
     if !dir.is_dir() {
         return Err(AdminError::NotADirectory {
             path: dir.to_path_buf(),
@@ -105,11 +119,23 @@ pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pu
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut acked: BTreeSet<String> = BTreeSet::new();
     let mut failed: BTreeMap<String, String> = BTreeMap::new();
+    let mut page_size = PAGE;
+    let mut shrunk = false;
+    let mut checked_larger = false;
     loop {
-        let page = fetch_page(config)?;
+        let page = match fetch_page(config, page_size, page_bytes) {
+            Ok(page) => page,
+            Err(AdminError::Remote(remote::RemoteError::TooLarge { .. })) if page_size > 1 => {
+                page_size /= 2;
+                shrunk = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if page.is_empty() {
             break;
         }
+        let full = page.len() == page_size as usize;
         let fresh: Vec<&WaitingNote> = page
             .iter()
             .filter(|note| !acked.contains(&note.id))
@@ -146,8 +172,15 @@ pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pu
             }
         }
         if on_disk.is_empty() {
+            let larger = page_for_failures(failed.len());
+            if full && !shrunk && !checked_larger && larger > page_size {
+                page_size = larger;
+                checked_larger = true;
+                continue;
+            }
             break;
         }
+        checked_larger = false;
         flush_dir(dir)?;
         pulled.acked += ack(config, &on_disk)?;
         acked.extend(on_disk);
@@ -158,9 +191,25 @@ pub fn pull_outbox(config: &Config, dir: &Path, log: &dyn Fn(&str)) -> Result<Pu
             ));
             break;
         }
+        if !shrunk {
+            page_size = page_for_failures(failed.len());
+        }
+    }
+    if failed.len() >= MAX_SERVER_PAGE as usize {
+        log(&format!(
+            "{} note(s) that cannot be written hide the notes behind them. Ask the operators \
+             to correct them, or remove them on the server.",
+            failed.len()
+        ));
     }
     pulled.failed = failed.into_iter().collect();
     Ok(pulled)
+}
+
+/// Notes to ask for when `failed` notes still wait: the normal page and the
+/// room those failed notes take, up to the largest page that the server gives.
+fn page_for_failures(failed: usize) -> u32 {
+    (PAGE as usize).saturating_add(failed).min(MAX_SERVER_PAGE as usize) as u32
 }
 
 /// Removes every regular file in `dir` whose name starts with
@@ -178,9 +227,13 @@ fn remove_leftovers(dir: &Path) {
     }
 }
 
-fn fetch_page(config: &Config) -> Result<Vec<WaitingNote>, AdminError> {
-    let url = config.admin_outbox_url(PAGE);
-    let body = remote::fetch_admin(config, &url, MAX_PAGE_BYTES)?;
+fn fetch_page(
+    config: &Config,
+    limit: u32,
+    page_bytes: u64,
+) -> Result<Vec<WaitingNote>, AdminError> {
+    let url = config.admin_outbox_url(limit);
+    let body = remote::fetch_admin(config, &url, page_bytes)?;
     let page: NotesPage = remote::parsed(&body, &url, "the expected notes")?;
     Ok(page.notes)
 }
@@ -263,7 +316,10 @@ pub fn stamp(body: &str, operator: &str, flags: &[String]) -> Result<String, Str
         .find(|(_, line)| bare(line) == "---")
         .map(|(index, _)| index)
         .ok_or_else(|| "the frontmatter has no closing --- line".to_string())?;
-    if lines[1..close].iter().any(|line| hides_a_line(&bare(line))) {
+    if lines[1..close]
+        .iter()
+        .any(|line| outbox::hides_a_line(&bare(line)))
+    {
         return Err(
             "the frontmatter holds a line break that is not LF or CRLF, which can hide a key"
                 .to_string(),
@@ -297,14 +353,6 @@ fn is_key(line: &str, key: &str) -> bool {
     line.strip_prefix(key)
         .and_then(|rest| rest.strip_prefix(':'))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-}
-
-/// True when `line` holds a character that a YAML reader can take for a line break
-/// and that the rules of a note do not: a lone carriage return, a next line, a
-/// line separator, or a paragraph separator. A second `review_flags` key could
-/// follow it, and the last key wins in many readers.
-fn hides_a_line(line: &str) -> bool {
-    line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
 /// Counts the lines at the start of `rest` that belong to the key above them:
@@ -667,6 +715,91 @@ mod tests {
     }
 
     #[test]
+    fn notes_that_fail_do_not_hide_the_notes_behind_them() {
+        let bad: Vec<serde_json::Value> = (0..100)
+            .map(|index| {
+                let mut item = neutral_note(
+                    &format!("bad-{index}"),
+                    &format!("2026-09-29-bad-{index}.md"),
+                    "2026-09-29T18:00:00+02:00",
+                );
+                item["sha256"] = serde_json::json!("0".repeat(64));
+                item
+            })
+            .collect();
+        let good = neutral_note("n1", "2026-09-29-good.md", "2026-09-29T18:00:00+02:00");
+        let mut behind = bad.clone();
+        behind.push(good);
+        let server = Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"read-token"}"#),
+            Route::get("/admin/outbox?limit=100", page(&bad)),
+            Route::get("/admin/outbox?limit=200", page(&behind)).then(200, page(&[])),
+            Route::post("/admin/outbox/ack", r#"{"acked":1}"#),
+        ]);
+        let (dir, config, inbox) = admin_config(&server, "admin-notes-behind-failures");
+
+        let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
+
+        let path = inbox.join("2026-09-29-operator-one-2026-09-29-good.md");
+        assert_eq!(pulled.written, vec![path]);
+        assert_eq!(pulled.acked, 1);
+        assert_eq!(pulled.failed.len(), 100);
+        let pages: Vec<String> = server
+            .received()
+            .into_iter()
+            .map(|request| request.path)
+            .filter(|path| path.starts_with("/admin/outbox?"))
+            .collect();
+        assert_eq!(pages[0], "/admin/outbox?limit=100");
+        assert_eq!(pages[1], "/admin/outbox?limit=200");
+        let acked: serde_json::Value = server
+            .received()
+            .into_iter()
+            .find(|request| request.path == "/admin/outbox/ack")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .unwrap();
+        assert_eq!(acked, serde_json::json!({ "ids": ["n1"] }));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_past_the_limit_is_asked_again_with_fewer_notes() {
+        let good = neutral_note("n1", "2026-09-29-a.md", "2026-09-29T18:00:00+02:00");
+        let server = Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"read-token"}"#),
+            Route::get("/admin/outbox?limit=100", "x".repeat(3000)),
+            Route::get("/admin/outbox?limit=50", page(&[good])).then(200, page(&[])),
+            Route::post("/admin/outbox/ack", r#"{"acked":1}"#),
+        ]);
+        let (dir, config, inbox) = admin_config(&server, "admin-page-limit");
+
+        let pulled = pull_outbox_with_page_bytes(&config, &inbox, &quiet, 2000).unwrap();
+
+        let path = inbox.join("2026-09-29-operator-one-2026-09-29-a.md");
+        assert_eq!(pulled.written, vec![path]);
+        assert_eq!(pulled.failed, Vec::<(String, String)>::new());
+        assert_eq!(pulled.acked, 1);
+        let paths: Vec<String> = server
+            .received()
+            .into_iter()
+            .map(|request| request.path)
+            .filter(|path| path.starts_with("/admin/outbox?"))
+            .collect();
+        assert_eq!(
+            paths[..2],
+            ["/admin/outbox?limit=100", "/admin/outbox?limit=50"]
+        );
+        let acked: serde_json::Value = server
+            .received()
+            .into_iter()
+            .find(|request| request.path == "/admin/outbox/ack")
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .unwrap();
+        assert_eq!(acked, serde_json::json!({ "ids": ["n1"] }));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_note_already_on_disk_counts_as_written() {
         let server = admin_server(
             &[
@@ -700,19 +833,21 @@ mod tests {
         let bad_name = note("n3", "../x.md", "2026-09-29T18:00:00+02:00", &[]);
         let mut short = note("n4", "2026-09-29-d.md", "2026-09-29T18:00:00+02:00", &[]);
         short["size_bytes"] = serde_json::json!(1);
-        let server = admin_server(
-            &[
+        let server = Server::start(vec![
+            Route::token("outbox:read", r#"{"access_token":"read-token"}"#),
+            Route::get(
+                "/admin/outbox?limit=100",
                 page(&[
                     note("n1", "2026-09-29-a.md", "2026-09-29T18:00:00+02:00", &[]),
                     altered.clone(),
                     bad_name.clone(),
                     short.clone(),
                 ]),
-                // The failures come back, and bring nothing to disk.
-                page(&[altered, bad_name, short]),
-            ],
-            r#"{"acked":1}"#,
-        );
+            ),
+            // The failures come back, and bring nothing to disk.
+            Route::get("/admin/outbox?limit=103", page(&[altered, bad_name, short])),
+            Route::post("/admin/outbox/ack", r#"{"acked":1}"#),
+        ]);
         let (dir, config, inbox) = admin_config(&server, "admin-failed");
 
         let pulled = pull_outbox(&config, &inbox, &quiet).unwrap();
