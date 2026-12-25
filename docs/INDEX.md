@@ -2,7 +2,7 @@
 title = "Documentation index"
 kind = "index"
 aliases = ["index", "docs", "table-of-contents"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["guide.md", "releasing.md", "server-api.md", "architecture.md", "flow.md", "security.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/INDEX.md", "design/scheduled-agent.md", "design/status-and-agent-health.md"]
 +++
 
@@ -30,7 +30,7 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [brainmaker-sign(1)](man/brainmaker-sign.md) (`man`, verified 2026-12-20):
   Ed25519 key generation, software manifest and content release signing,
   envelope verification, and `BRAINMAKER_SIGNING_KEY`.
-- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-22):
+- [brainmaker.env(5)](man/brainmaker.env.md) (`man`, verified 2026-12-25):
   provisioning file syntax, discovery order, credential and route keys,
   validation rules, environment overrides, and sealing.
 
@@ -42,9 +42,9 @@ Every file under `docs/` carries TOML frontmatter validated by
 - [Architecture](architecture.md) (`reference`, verified 2026-12-22): system
   overview, module responsibilities, module graph, trust boundaries, and
   on-disk data model.
-- [Runtime flows](flow.md) (`reference`, verified 2026-12-22): ten runtime
+- [Runtime flows](flow.md) (`reference`, verified 2026-12-25): ten runtime
   execution paths with sequence diagrams and symbol references.
-- [Security](security.md) (`reference`, verified 2026-12-22): trust model,
+- [Security](security.md) (`reference`, verified 2026-12-25): trust model,
   sealed store guarantees and limits, trust boundaries, secret handling,
   input validation, size caps, dependency policy, and vulnerability reporting.
 - [Architecture Decision Records](adr/INDEX.md) (`index`, verified 2026-12-22):

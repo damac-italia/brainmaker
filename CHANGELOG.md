@@ -5,6 +5,7 @@ All notable changes to `brainmaker` are recorded here.
 ## Unreleased
 
 - GitHub now retries failed release jobs up to five times when a job never got a runner and no job failed or timed out.
+- The import of a provisioning file now flushes the sealed store to the disk, opens it again, and compares the settings before it deletes the file. When the store does not read back, the run fails and the file stays. A value that is itself in quotes no longer loses them after the first run, and a provisioning file at the path of the store is refused. `link` and `self-update` also flush `settings.json`, `CLAUDE.md`, and the program copy before they replace them.
 
 ## 0.1.12 (2026-12-22)
 

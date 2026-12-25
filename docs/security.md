@@ -2,7 +2,7 @@
 title = "Security"
 kind = "reference"
 aliases = ["security", "trust-model", "threat-model", "size-caps", "dependency-policy"]
-verified = 2026-12-22
+verified = 2026-12-25
 related = ["INDEX.md", "architecture.md", "server-api.md", "releasing.md", "man/brainmaker.md", "man/brainmaker-sign.md", "man/brainmaker.env.md", "adr/0001-no-compiled-endpoints-and-tls-base-urls.md", "adr/0002-signed-envelopes-and-disjoint-key-lists.md", "adr/0003-machine-bound-sealed-configuration-store.md", "adr/0008-signed-content-archives-and-monotonic-sequence.md", "adr/0017-signed-removal-order.md", "adr/0018-minimal-dependency-set-and-arch-crate-deviation.md"]
 +++
 
@@ -234,12 +234,19 @@ atomic `create_new` call on Unix and refuses any existing path, including
 symbolic links, so a key is never written with looser permissions or through a
 link.
 
-The sealed store is written to a mode `0600` temporary file and renamed over
-`config.enc` so a crash never leaves a partial file. After a successful import,
-`brainmaker` deletes the plain provisioning file unless `--keep-config` is
-passed (which prints a warning on every run because the file holds the client
-secret). A deletion failure prints a warning instructing the operator to remove
-the file manually.
+The sealed store is written to a mode `0600` temporary file, flushed to the
+disk, and renamed over `config.enc`, so neither a crash nor a power loss leaves
+a partial file. On Unix the directory is flushed after the rename. The import
+then opens `config.enc` again, with a key that it derives anew, and compares the
+settings in it with the ones it read. When the store does not open, or holds
+other settings, the run fails and the provisioning file stays. The import also
+refuses a provisioning file that lies at the path of `config.enc` or of its
+temporary file, because it would write over the only copy.
+
+After a successful import, `brainmaker` deletes the plain provisioning file
+unless `--keep-config` is passed (which prints a warning on every run because
+the file holds the client secret). A deletion failure prints a warning
+instructing the operator to remove the file manually.
 
 Provisioning discovery looks only for `brainmaker.env` and `.brainmaker.env`,
 never a bare `.env`, so running inside an unrelated project cannot import and
