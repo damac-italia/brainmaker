@@ -2,7 +2,7 @@
 
 All notable changes to `brainmaker` are recorded here.
 
-## Unreleased
+## 0.1.13 (2026-12-27)
 
 - `status --json` prints the state of the machine as one JSON document on one line, with `"schema": 1` and fields that keep their names, so a script can ask whether brainmaker is current with `brainmaker status --json | jq -r .content.state`. The document names no address, no credential length, and no operator; `--endpoints` adds the two URLs and the reasons of a failed check. The rows of `status` without `--json` stay the same.
 - `push` now refuses a note whose frontmatter holds a line break other than LF or CRLF, such as a lone carriage return or a Unicode line separator, and moves it to `rejected/` with the rule and line. Before, the server stored it and `admin pull-outbox` refused it on every run, where it stayed at the head of the list for good.
@@ -18,6 +18,7 @@ All notable changes to `brainmaker` are recorded here.
 - `admin diagnose` now names a client that stopped syncing, says when a silent client has no report that the server deletes reports after 30 days by default, says when it could not read a machine's Claude settings, and tells the administrator to update a client whose build refused the removal order's key or run `brainmaker uninstall` when that is not possible.
 - `admin retire` now names each client older than 0.1.10 after it stores the orders, and no longer says every client removes brainmaker at its next sync when every client is too old.
 - `admin status` now marks retired unregistered clients and all-retired operators, adds `retired` to each unregistered client in its JSON, and its manual explains that `waiting` and `outbox_pending` were counted before the last sync sent its notes.
+- `sync` now reports a response body past its limit as larger than the limit and records the cause as `other`, instead of a failed read with cause `unreachable`.
 
 ## 0.1.12 (2026-12-22)
 
